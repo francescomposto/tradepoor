@@ -1,0 +1,70 @@
+# Builds tradepoor for Windows from the source in this repository: tradepoor.exe (PyInstaller), the zip and
+# tradepoor-setup.exe (Inno Setup). Run by hand (Actions > build > Run workflow) or by pushing a tag vX.Y.Z,
+# which also attaches both files to a draft release, published by hand after a check.
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write  # only for the draft release on tags
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: python -m pip install -r requirements.txt pyinstaller==6.22.3
+
+      - name: Check the source
+        run: python app.py --check
+
+      - name: Version
+        shell: pwsh
+        run: |
+          $v = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '0.0.0' }
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "tag must be vX.Y.Z, got $env:GITHUB_REF_NAME" }
+          "VERSION=$v" >> $env:GITHUB_ENV
+          (Get-Content tools/version_info.txt -Raw).Replace('0,0,0,0', ($v -replace '\.', ',') + ',0').Replace('0.0.0', $v) |
+            Set-Content version_info.txt -Encoding utf8
+
+      - name: Build tradepoor.exe
+        run: python -m PyInstaller --noconfirm --windowed --name tradepoor --icon web/icon.ico --add-data "web;web" --hidden-import numpy --version-file version_info.txt app.py
+
+      - name: Check the exe
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\tradepoor\tradepoor.exe -ArgumentList '--check' -PassThru
+          $null = $p.Handle  # keeps the exit code readable
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'tradepoor.exe --check did not end in 3 minutes' }
+          if ($p.ExitCode -ne 0) { throw "tradepoor.exe --check failed with exit code $($p.ExitCode)" }
+          (Get-Item dist\tradepoor\tradepoor.exe).VersionInfo | Format-List ProductName, ProductVersion, FileVersion
+
+      - name: Zip and setup
+        shell: pwsh
+        run: |
+          Compress-Archive dist\tradepoor tradepoor-windows.zip
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DAppVersion=$env:VERSION" tradepoor.iss
+          if ($LASTEXITCODE) { throw "Inno Setup failed: $LASTEXITCODE" }
+          Get-FileHash tradepoor-windows.zip, tradepoor-setup.exe | Format-Table Algorithm, Hash, Path
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tradepoor-windows-unsigned
+          path: |
+            tradepoor-windows.zip
+            tradepoor-setup.exe
+
+      - name: Draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" tradepoor-windows.zip tradepoor-setup.exe --draft --verify-tag --title "${{ github.ref_name }}" --generate-notes

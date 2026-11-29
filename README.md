@@ -39,6 +39,27 @@ Con MetaTrader 5 gli ordini partono solo su un **conto demo** e chiedono conferm
 ## Avvertenza
 È uno strumento per guardare i grafici, non un consiglio di investimento. Nessuna garanzia: usalo a tuo rischio.
 
+## Come è costruita
+`tradepoor.exe`, lo zip e `tradepoor-setup.exe` sono costruiti da GitHub Actions a partire da questo codice
+([build.yml](.github/workflows/build.yml)), mai sul PC di qualcuno.
+
+## Code signing policy
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org) *(application in progress: until it is granted, releases are unsigned)*.
+- Committers and reviewers: [Francesco Composto](https://github.com/francescomposto)
+- Approvers: [Francesco Composto](https://github.com/francescomposto)
+
+Only the files built from this repository are signed. Every signed release is approved by hand.
+
+## Privacy
+This program will not transfer any information to other networked systems unless specifically requested by the
+user or the person installing or operating it. In detail:
+- MetaTrader 5: the app talks only to the MT5 terminal already open on the same PC; the terminal talks to your broker.
+- Binance: market prices are downloaded from Binance's public servers (no account, no key) when a Binance symbol is
+  open or in the watchlist. [Binance privacy policy](https://www.binance.com/en/privacy).
+- TradingView: a shared chart link is read only when you paste it. [TradingView privacy policy](https://www.tradingview.com/privacy-policy/).
+- No analytics, no account, no telemetry. Settings and drawings stay in `%APPDATA%\tradepoor` on your PC.
+
 ## Licenza
 MIT, vedi [LICENSE](LICENSE).
 Usa [KLineChart](https://github.com/klinecharts/KLineChart) 10.1.1 (Apache-2.0) e parti adattate da

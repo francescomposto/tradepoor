@@ -5,9 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tradepoor</title>
 <link rel="icon" href="icon.svg">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600&family=Azeret+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
+/* Latin subset of the variable fonts, served locally (no request to Google) */
+@font-face { font-family: "Inter Tight"; font-weight: 400 600; font-display: swap; src: url(fonts/InterTight.woff2) format("woff2"); }
+@font-face { font-family: "Azeret Mono"; font-weight: 400 500; font-display: swap; src: url(fonts/AzeretMono.woff2) format("woff2"); }
 :root {
   color-scheme: dark;
   --font-sans: "Inter Tight", "Segoe UI Variable", system-ui, sans-serif;
@@ -490,6 +491,7 @@ dialog .go { flex: none; height: 30px; padding: 0 14px; border: 0; border-radius
       <h3>Licenze</h3>
       <p>Grafico: KLineChart 10.1.1, © 2019 lihu, licenza <a href="vendor/klinecharts-LICENSE.txt" target="_blank">Apache 2.0</a> (<a href="vendor/klinecharts-NOTICE.txt" target="_blank">note</a>).</p>
       <p>Onde, ABCD, XABCD, Fibonacci, Gann, forme e freccia: adattati da KLineChart Pro 0.1.1 di liihuu, licenza <a href="vendor/klinecharts-LICENSE.txt" target="_blank">Apache 2.0</a>. Le modifiche sono descritte in <a href="overlays.js" target="_blank">overlays.js</a>.</p>
+      <p>Caratteri: Inter Tight (<a href="fonts/InterTight-OFL.txt" target="_blank">OFL 1.1</a>) e Azeret Mono (<a href="fonts/AzeretMono-OFL.txt" target="_blank">OFL 1.1</a>), inclusi nell'app.</p>
     </div>
   </div>
 </div>
