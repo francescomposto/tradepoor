@@ -1,0 +1,2 @@
+pywebview==6.2.1
+MetaTrader5==5.0.6231

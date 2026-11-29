@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+*.env
+state.json
+.impeccable/hook.cache.json
+build/
+dist/
+*.spec
+backups/

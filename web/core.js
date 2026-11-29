@@ -1,0 +1,599 @@
+const $ = s => document.querySelector(s)
+const svg = d => `<svg width="18" height="18" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round">${d}</svg>`
+const dot = (x, y) => `<circle cx="${x}" cy="${y}" r="1.6"/>`
+
+// Every timeframe of any source, shortest first: key -> [chart period type, span]. Keys are Binance's ('1M' = month)
+const UNIT = { second: 1e3, minute: 6e4, hour: 36e5, day: 864e5, week: 6048e5, month: 2592e6 }
+const TFS = Object.fromEntries([['second', [1]], ['minute', [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30]], ['hour', [1, 2, 3, 4, 6, 8, 12]],
+  ['day', [1, 3]], ['week', [1]], ['month', [1]]].flatMap(([u, spans]) => spans.map(n => [n + { second: 's', minute: 'm', hour: 'h', day: 'd', week: 'w', month: 'M' }[u], [u, n]])))
+const MS = Object.fromEntries(Object.entries(TFS).map(([k, [u, n]]) => [k, UNIT[u] * n]))  // ponytail: a month counts as 30 days, only used to compare
+const BINANCE_TFS = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w', '1M']
+const BAR_TFS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d']  // always in the top bar; the others are behind the arrow
+const SRC = {
+  binance: { label: 'Binance Spot', tag: 'Spot', where: 'Binance Spot · ora locale', tfs: ['1s', ...BINANCE_TFS],
+    rest: 'https://data-api.binance.vision/api/v3', ws: 'wss://data-stream.binance.vision',
+    fav: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'EURUSDT'] },
+  binancef: { label: 'Binance Futures', tag: 'Futures', where: 'Binance Futures · ora locale', tfs: BINANCE_TFS,
+    rest: 'https://fapi.binance.com/fapi/v1', ws: 'wss://fstream.binance.com/market',
+    fav: ['XAUUSDT', 'XAGUSDT', 'CLUSDT', 'NATGASUSDT', 'SPYUSDT', 'QQQUSDT', 'NVDAUSDT', 'TSLAUSDT', 'BTCUSDT', 'ETHUSDT'] },
+  mt5: { label: 'MetaTrader 5', tag: 'MT5', where: 'MT5 · ora del broker', tfs: Object.keys(TFS).filter(k => !['1s', '3d'].includes(k)), fav: [] },
+}
+const KIND = { COIN: 'Crypto', EQUITY: 'Azione', HK_EQUITY: 'Azione', KR_EQUITY: 'Azione', CN_EQUITY: 'Azione', COMMODITY: 'Materia prima', FX: 'Valute', INDEX: 'Indice' }
+const ALIAS = { ORO: 'XAU', ARGENTO: 'XAG', PETROLIO: 'CL', GAS: 'NATGAS', RAME: 'COPPER', PLATINO: 'XPT', PALLADIO: 'XPD' }
+const TYPES = { candle_solid: 'Candele piene', candle_up_stroke: 'Candele vuote', heikin_ashi: 'Heikin Ashi', ohlc: 'Barre', area: 'Area' }
+const candleType = t => t === 'heikin_ashi' ? 'candle_solid' : t  // Heikin Ashi: our own candles (getBars), drawn as solid ones
+const INDICATORS = [
+  ['MA', 'Medie mobili', true], ['EMA', 'Medie esponenziali', true], ['BOLL', 'Bande di Bollinger', true], ['SAR', 'Parabolic SAR', true],
+  ['ST', 'Supertrend', true], ['ICHI', 'Ichimoku', true], ['KC', 'Canale di Keltner', true], ['DC', 'Canale di Donchian', true],
+  ['HMA', 'Hull MA', true], ['VWMA', 'Media ponderata per volume (VWMA)', true],
+  ['VWAP', 'VWAP del giorno', true], ['FVG', 'Fair value gap', true], ['LIV', 'Livelli intraday', true], ['PIV', 'Punti pivot', true],
+  ['VP', 'Volume profile del giorno', true],
+  ['STR', 'Struttura (HH, HL, BOS, CHoCH)', true], ['SMC', 'Liquidità, order block, premium/discount', true],
+  ['TRG', 'Trigger (hammer, engulfing, W e M)', true], ['CRT', 'CRT, presa del range (M2, M3, MM, IB)', true],
+  ['VOL', 'Volume', false], ['MACD', 'MACD', false], ['RSI', 'RSI', false], ['KDJ', 'Stocastico KDJ', false],
+  ['ATR', 'ATR', false], ['CCI', 'CCI', false], ['DMI', 'DMI e ADX', false], ['OBV', 'OBV', false], ['WR', 'Williams %R', false],
+  ['AO', 'Awesome Oscillator', false], ['ROC', 'ROC', false],
+  ['STOCH', 'Stocastico', false], ['SRSI', 'Stoch RSI', false], ['MFI', 'Money Flow Index (MFI)', false], ['CMF', 'Chaikin Money Flow (CMF)', false],
+  ['AROON', 'Aroon', false], ['TRIX', 'TRIX', false], ['SD', 'Deviazione standard', false], ['BBP', 'Bollinger %B', false], ['BBW', 'Larghezza delle Bollinger', false],
+]
+const zig = '<path d="M3 16l5-9 5 6 6-9"/>'
+const ruler = '<path d="M3 15L15 3l4 4L7 19z"/><path d="M7 11l2 2M10 8l2 2M13 5l2 2"/>'
+// Drawing tools by group: [title, [[overlay name, label, icon], ...]]
+const GROUPS = [
+  ['Linee', [
+    ['segment', 'Segmento', '<path d="M5 17L17 5"/>' + dot(5, 17) + dot(17, 5)],
+    ['rayLine', 'Semiretta', '<path d="M5 17L20 2"/>' + dot(5, 17)],
+    ['straightLine', 'Retta', '<path d="M2 20L20 2"/>'],
+    ['arrow', 'Freccia', '<path d="M4 18L18 4M11 4h7v7"/>'],
+    ['horizontalStraightLine', 'Linea orizzontale', '<path d="M2 11h18"/>'],
+    ['horizontalRayLine', 'Semiretta orizzontale', '<path d="M5 11h15"/>' + dot(5, 11)],
+    ['horizontalSegment', 'Segmento orizzontale', '<path d="M5 11h12"/>' + dot(5, 11) + dot(17, 11)],
+    ['verticalStraightLine', 'Linea verticale', '<path d="M11 2v18"/>'],
+    ['verticalRayLine', 'Semiretta verticale', '<path d="M11 17V2"/>' + dot(11, 17)],
+    ['verticalSegment', 'Segmento verticale', '<path d="M11 5v12"/>' + dot(11, 5) + dot(11, 17)],
+    ['priceLine', 'Linea di prezzo', '<path d="M2 11h11"/><rect x="13" y="8" width="7" height="6" rx="1.5"/>'],
+    ['crossLine', 'Linea a croce', '<path d="M2 11h18M11 2v18"/>' + dot(11, 11)],
+    ['infoLine', 'Linea con informazioni', '<path d="M3 18L15 6"/><rect x="12" y="13" width="8" height="5" rx="1"/>' + dot(3, 18) + dot(15, 6)],
+    ['arrowUp', 'Freccia su', '<path d="M11 19V5M6 10l5-5 5 5"/>'],
+    ['arrowDown', 'Freccia giù', '<path d="M11 3v14M6 12l5 5 5-5"/>'],
+  ]],
+  ['Canali', [
+    ['parallelStraightLine', 'Canale parallelo', '<path d="M2 14L14 2M8 20L20 8"/>'],
+    ['priceChannelLine', 'Canale a tre linee', '<path d="M2 12L12 2M6 16L16 6M10 20L20 10"/>'],
+    ['pitchfork', 'Forchetta di Andrews', '<path d="M2 11h17M9 5h10M9 17h10M9 5v12"/>'],
+    ['regressionChannel', 'Canale di regressione', '<path d="M2 9L20 3M2 17L20 11"/><path d="M2 13L20 7" stroke-dasharray="2 2"/>'],
+    ['flatChannel', 'Canale piatto', '<path d="M2 14L20 4M2 18h18"/>'],
+  ]],
+  ['Fibonacci e Gann', [
+    ['fibonacciLine', 'Ritracciamento', '<path d="M3 4h16M3 9h16M3 13h16M3 18h16" stroke-dasharray="2 2"/>'],
+    ['fibonacciSegment', 'Ritracciamento a tratto', '<path d="M6 4h10M6 9h10M6 13h10M6 18h10"/>' + dot(6, 4) + dot(16, 18)],
+    ['fibonacciExtension', 'Estensione', '<path d="M2 18l5-9 4 4"/><path d="M11 13h9M11 9h9M11 5h9"/>'],
+    ['fibonacciSpeedResistanceFan', 'Ventaglio', '<path d="M3 19L19 3M3 19L19 9M3 19L19 14M3 19L13 3M3 19L8 3"/>'],
+    ['fibonacciCircle', 'Cerchi', '<circle cx="11" cy="11" r="3"/><circle cx="11" cy="11" r="6"/><circle cx="11" cy="11" r="9"/>'],
+    ['fibonacciSpiral', 'Spirale', '<path d="M11 12a1.5 1.5 0 0 1 1.5-1.5 3 3 0 0 1 3 3 5 5 0 0 1-5 5A7.5 7.5 0 0 1 3 11a9 9 0 0 1 9-9"/>'],
+    ['fibonacciTimeZones', 'Zone temporali', '<path d="M3 3v16M6 3v16M9 3v16M13 3v16M19 3v16"/>'],
+    ['gannFan', 'Ventaglio di Gann', '<path d="M3 11L19 3M3 11L19 7M3 11h16M3 11l16 4M3 11l16 8"/>' + dot(3, 11)],
+    ['gannBox', 'Riquadro di Gann', '<rect x="3" y="3" width="16" height="16" rx="1"/><path d="M3 3l16 16M3 19L19 3"/>'],
+  ]],
+  ['Figure', [
+    ['threeWaves', 'Onde: 3', zig],
+    ['fiveWaves', 'Onde: 5', '<path d="M2 17l3-8 3 5 3-8 3 5 3-7"/>'],
+    ['eightWaves', 'Onde: 8', '<path d="M2 15l2-7 2 4 2-7 2 4 2-6 2 10 2-5 2 6"/>'],
+    ['anyWaves', 'Onde libere', '<path d="M3 15l4-7 4 5 3-6"/>' + dot(17, 14) + dot(20, 14)],
+    ['abcd', 'ABCD', '<path d="M3 17L8 5l6 9 5-10"/>' + dot(3, 17) + dot(19, 4)],
+    ['xabcd', 'XABCD', '<path d="M2 16L6 5l5 8 4-6 5 10"/><path d="M2 16l9-3 9 4" stroke-dasharray="2 2"/>'],
+    ['headShoulders', 'Testa e spalle', '<path d="M2 18l3-7 3 4 3-10 3 10 3-4 3 7"/><path d="M4 15h14" stroke-dasharray="2 2"/>'],
+    ['trianglePattern', 'Triangolo (figura)', '<path d="M2 4l4 13 4-10 4 7 5-4"/><path d="M2 4l17 6M6 17l13-7" stroke-dasharray="2 2"/>'],
+    ['abcPattern', 'Correzione ABC', '<path d="M3 4l6 11 4-6 6 10"/>' + dot(3, 4)],
+    ['wxyPattern', 'Correzione WXY', '<path d="M3 4l5 9 4-4 7 10"/>' + dot(3, 4) + dot(12, 9)],
+  ]],
+  ['Forme', [
+    ['rect', 'Rettangolo', '<rect x="3" y="5" width="16" height="12" rx="1.5"/>'],
+    ['circle', 'Cerchio', '<circle cx="11" cy="11" r="8"/>'],
+    ['ellipse', 'Ellisse', '<ellipse cx="11" cy="11" rx="9" ry="6"/>'],
+    ['polyline', 'Polilinea (doppio clic per finire)', '<path d="M3 17l5-10 5 7 6-9"/>' + dot(3, 17) + dot(8, 7) + dot(13, 14) + dot(19, 5)],
+    ['triangle', 'Triangolo', '<path d="M11 3l8 15H3z"/>'],
+    ['parallelogram', 'Parallelogramma', '<path d="M7 5h13l-5 12H2z"/>'],
+    ['brush', 'Pennello', '<path d="M3 16c3-7 5 2 8-4s5 1 8-6"/>'],
+    ['highlighter', 'Evidenziatore', '<path d="M3 15c4-5 8 1 16-6" stroke-width="4" stroke-opacity=".45"/>'],
+    ['rectRight', 'Zona estesa a destra', '<path d="M20 6H3v10h17"/><path d="M16 9l3 2-3 2"/>'],
+    ['arc', 'Arco (3 punti)', '<path d="M3 18Q11 -2 19 18"/>' + dot(3, 18) + dot(19, 18)],
+    ['curve', 'Curva (4 punti)', '<path d="M3 17C7 2 14 20 19 5"/>' + dot(3, 17) + dot(19, 5)],
+  ]],
+  ['Misura', [
+    ['measure', 'Misura', ruler],
+    ['position', 'Rischio e rendimento', '<path d="M3 11h16"/><rect x="5" y="4" width="12" height="7"/><rect x="5" y="11" width="12" height="7" stroke-dasharray="2 2"/>'],
+    ['fixedRangeVolumeProfile', 'Volume profile a intervallo', '<path d="M3 3v16"/><path d="M3 5h6M3 8h10M3 11h15M3 14h9M3 17h5"/>'],
+    ['anchoredVwap', 'VWAP ancorato', '<path d="M4 17c4-1 5-7 9-8s5 1 7-3"/>' + dot(4, 17)],
+    ['chartCopy', 'Proiezione: copia un pezzo di grafico (3 punti)', '<path d="M4 7v8M7 5v10M10 8v6"/><path d="M13 7v8M16 5v10M19 8v6" stroke-dasharray="2 2"/>'],
+  ]],
+  ['Testo', [
+    ['simpleAnnotation', 'Testo con freccia', '<path d="M5 6.5V4.5h12v2M11 4.5v13M8.5 17.5h5"/>'],
+    ['textBox', 'Testo in un riquadro', '<rect x="2.5" y="4.5" width="17" height="13" rx="1.5"/><path d="M6.5 9h9M6.5 13h6"/>'],
+    ['callout', 'Fumetto', '<rect x="8" y="3" width="12" height="8" rx="1.5"/><path d="M10 11L4 18"/>' + dot(4, 18)],
+    ['textLine', 'Linea orizzontale con testo', '<path d="M2 15h18M4 10.5h8"/>'],
+    ['priceNote', 'Prezzo di un punto', '<rect x="9" y="7.5" width="11" height="7" rx="1.5"/><path d="M4 11h5"/>' + dot(4, 11)],
+    ['simpleTag', 'Etichetta di prezzo sulla scala', '<path d="M3 11l5-5h11v10H8z"/>'],
+  ]],
+]
+const TOOL = Object.fromEntries(GROUPS.flatMap(g => g[1]).map(t => [t[0], t]))
+const TEXT_TOOL = 'simpleAnnotation'  // writing on the chart: always in the dock, key T
+const MAX_FAVS = 10  // keys 1 to 9, then 0
+const favKey = i => (i + 1) % 10
+
+const state = { last: { source: 'binance', symbol: 'BTCUSDT', tf: '1m', type: 'candle_solid' }, indicators: ['VOL', 'VP'], drawings: {},
+  favs: ['segment', 'horizontalStraightLine', 'fibonacciLine', 'rect', 'measure'], magnet: false, fvgTfs: [...FVG_TFS], indSet: {},
+  look: {}, axis: 'normal', drawStyle: null,  // look: candle colours chosen; drawStyle: look of new drawings
+  watch: [['binance', 'BTCUSDT'], ['binance', 'ETHUSDT'], ['binancef', 'XAUUSDT'], ['binancef', 'SPYUSDT']].map(([source, symbol]) => ({ source, symbol })), wlOpen: false,
+  split: false, side: null, cmp: null }  // cmp: symbol drawn over the candles to compare; side: the second chart's view (timeframe, type, indicators)
+// Two charts: the second is this same page in a frame (?side). It shares the first one's drawings object and saves
+// through it; `app` is the first chart's window, which owns the symbol, watchlist, sheets and theme
+const SIDE = new URLSearchParams(location.search).has('side'), app = SIDE ? parent : window
+window.state = state  // the frame reads it as parent.state
+const other = () => SIDE ? parent : $('#side')?.contentWindow
+let hasServer = false  // true inside the desktop app: state file and MT5 available
+let noSave = ''  // why nothing is saved: state.json there but unreadable, a save would cover it
+let tool = 'cursor', drawing = null, selected = null, lastOk = 0, digits = 2  // drawing: id of the overlay being drawn
+
+// --- Data ----------------------------------------------------------------------
+async function get (url, body) {
+  const r = await fetch(url, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {})
+  const j = await r.json()
+  if (!r.ok) throw Object.assign(new Error(j.error || j.msg || r.statusText), { api: r.status !== 503 })  // api: the server answered, retrying will not help (503: MT5 still downloading)
+  return j
+}
+const decimals = tick => (tick.replace(/0+$/, '').split('.')[1] || '').length
+const tickSize = s => decimals(s.filters.find(f => f.filterType === 'PRICE_FILTER').tickSize)
+
+const lists = {}
+function symbolsOf (src) {
+  return lists[src] ??= (async () => {
+    if (src === 'mt5') return get('/api/symbols?source=mt5')
+    if (src === 'binancef') return (await get(SRC[src].rest + '/exchangeInfo')).symbols.filter(s => s.status === 'TRADING')
+      .map(s => ({ name: s.symbol, digits: tickSize(s), tag: KIND[s.underlyingType] || '' }))
+    // ponytail: spot list from /ticker/price (160 KB, names only); the full exchangeInfo is several MB
+    return (await get(SRC[src].rest + '/ticker/price')).map(s => ({ name: s.symbol }))
+  })().catch(e => { delete lists[src]; throw e })
+}
+async function digitsOf (src, name) {
+  if (src === 'binance') return tickSize((await get(`${SRC[src].rest}/exchangeInfo?symbol=${name}`)).symbols[0])
+  return (await symbolsOf(src)).find(s => s.name === name)?.digits ?? 2
+}
+// The same request already on its way is shared (setSymbol and setPeriod each make the chart load its bars)
+const inflight = {}
+function fetchBars (...args) {
+  const key = args.join()
+  return inflight[key] ??= fetchBarsNow(...args).finally(() => delete inflight[key])
+}
+async function fetchBarsNow (src, symbol, tf, end, limit = 500) {
+  if (src === 'mt5') return get(`/api/bars?source=mt5&symbol=${encodeURIComponent(symbol)}&tf=${tf}&limit=${limit}${end ? '&end=' + end : ''}`)
+  // endTime is inclusive: stop just before the bar we already have
+  const rows = await get(`${SRC[src].rest}/klines?symbol=${symbol}&interval=${tf}&limit=${limit}${end ? '&endTime=' + (end - 1) : ''}`)
+  return rows.map(k => ({ timestamp: k[0], open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }))
+}
+
+function status (ok, text) {
+  $('#live').classList.toggle('off', !ok)
+  $('#liveText').textContent = text
+}
+// Messages: `kind` names who clears it (feed, extras); without one it goes away by itself
+let msgKind = null, msgTimer = null
+function say (text, kind = null, action = null) {
+  clearTimeout(msgTimer); msgKind = kind
+  const m = $('#msg'); m.textContent = text
+  if (action) { const b = document.createElement('button'); b.className = 'act'; b.textContent = action[0]; b.onclick = () => { say(''); action[1]() }; m.append(b) }
+  if (text && !kind) msgTimer = setTimeout(() => say(''), action ? 8000 : 4000)
+}
+const unsay = kind => { if (msgKind === kind) say('') }
+function error (e) { status(false, 'Fermo'); say(e.message === 'Failed to fetch' ? 'Nessuna risposta dalla fonte dati. Controlla la connessione.' : e.message, 'feed') }
+function ok () {
+  lastOk = Date.now()
+  unsay('feed')
+  if (replay) status(false, 'Replay · non in diretta')
+  else status(true, 'In diretta · ' + new Date().toLocaleTimeString('it-IT'))
+}
+const calm = matchMedia('(prefers-reduced-motion: reduce)')
+let lastPrice = null
+function tick (p) {
+  if (p == null) return
+  $('#priceText').textContent = p.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })  // same format as the chart scale
+  if (!replay && lastPrice != null && p !== lastPrice) checkAlerts(lastPrice, p)
+  if (lastPrice != null && p !== lastPrice) {  // direction: arrow and colour, never colour alone
+    const up = p > lastPrice
+    $('#price').dataset.dir = up ? 'up' : 'down'
+    $('#priceDir').textContent = up ? '▲' : '▼'
+    if (!calm.matches) $('#price').animate([{ background: `color-mix(in srgb, var(--${up ? 'up' : 'down'}) 22%, transparent)` }, { background: 'transparent' }], 600)
+  }
+  lastPrice = p
+  const now = Date.now()  // a session still open: the live price can make a new high or low
+  for (const l of EXTRA.levels) if (l.end > now) l.value = l.dir > 0 ? Math.max(l.value, p) : Math.min(l.value, p)
+}
+
+// --- Chart -------------------------------------------------------------------
+klinecharts.registerLocale('it-IT', { time: 'Ora: ', open: 'Apert.: ', high: 'Max: ', low: 'Min: ', close: 'Chius.: ', volume: 'Vol.: ',
+  change: 'Var.: ', turnover: 'Contr.: ', second: 's', minute: 'm', hour: 'h', day: 'g', week: 'sett.', month: 'mese', year: 'anno' })
+// The price scale is drawn inside the chart, over its right edge: no column apart (see "Price scale" below)
+const chart = klinecharts.init('chart', { locale: 'it-IT', layout: { yAxis: { inside: true } } })
+
+// The library defaults to Helvetica Neue, missing on Windows: set our font on every text style
+const MONO = 'Azeret Mono, Consolas, monospace'
+const setFonts = o => { for (const k in o) k === 'family' ? (o[k] = MONO) : (o[k] && typeof o[k] === 'object' && setFonts(o[k])); return o }
+chart.setStyles(setFonts(chart.getStyles()))
+document.fonts.ready.then(() => chart.setStyles({}))  // redraw once the web font has loaded
+
+// Indicator legend top left: one choice for both charts, kept by the first
+const legendOn = () => (SIDE ? parent.state : state).legend !== false
+function theme () {
+  if (SIDE) Object.assign(state, { theme: parent.state.theme, look: parent.state.look })  // colours come from the first chart
+  document.documentElement.dataset.theme = state.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
+  const v = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim()
+  const [fg, mfg, border, accent, card] = ['--foreground', '--muted-foreground', '--border', '--primary', '--card'].map(v)
+  const up = state.look.up || v('--up'), down = state.look.down || v('--down')
+  const text = { color: mfg, size: 11 }
+  const shape = { color: accent + '22', borderColor: accent }
+  Object.assign(OV, { fg, mfg, bg: v('--background'), card, up, down, accent })  // colours for the tools in overlays.js
+  const grid = { color: border + '99' }
+  chart.setStyles({
+    grid: { horizontal: grid, vertical: grid },
+    candle: {
+      bar: { upColor: up, downColor: down, noChangeColor: mfg, upBorderColor: up, downBorderColor: down, noChangeBorderColor: mfg, upWickColor: up, downWickColor: down, noChangeWickColor: mfg },
+      area: { lineColor: accent, backgroundColor: [{ offset: 0, color: accent + '33' }, { offset: 1, color: accent + '00' }] },
+      priceMark: { high: { color: mfg }, low: { color: mfg }, last: { upColor: up, downColor: down, noChangeColor: mfg, text: { color: v('--primary-foreground') } } },  // dark text on the dark theme's bright label
+      // legends start below the top island and to the right of the drawing dock
+      tooltip: { offsetTop: document.body.classList.contains('narrow') && !SIDE ? 100 : 62, offsetLeft: 62, title: { show: false }, legend: { color: mfg, size: 11 } },  // narrow: below the sheets
+    },
+    indicator: { tooltip: { showRule: legendOn() ? 'always' : 'none', offsetLeft: 62, title: { color: mfg, size: 11 }, legend: { size: 11 } },
+      // volume and other bars: the candle colours, softened (the library's own are loud, and the same in both themes)
+      bars: [{ style: 'fill', borderStyle: 'solid', borderSize: 1, borderDashedValue: [2, 2], upColor: up + '73', downColor: down + '73', noChangeColor: mfg + '73' }] },
+    xAxis: { axisLine: { show: false }, tickLine: { show: false }, tickText: text },
+    yAxis: { axisLine: { show: false }, tickLine: { show: false }, tickText: text },
+    separator: { color: border },
+    crosshair: {
+      horizontal: { line: { color: mfg }, text: { backgroundColor: card, borderColor: border, color: fg } },
+      vertical: { line: { color: mfg }, text: { backgroundColor: card, borderColor: border, color: fg } },
+    },
+    overlay: {
+      line: { color: accent }, point: { color: accent, borderColor: accent + '55', activeColor: accent, activeBorderColor: accent + '55' },
+      rect: shape, polygon: shape, circle: shape, arc: { color: accent }, text: { color: fg, backgroundColor: card, borderColor: border },
+    },
+  })
+  if (!SIDE) other()?.theme?.()
+  titleBar()
+}
+// the app window's title bar (app.py) follows the page's theme; the bridge comes up after the page, hence the event
+const titleBar = () => window.pywebview?.api?.title_bar?.(document.documentElement.dataset.theme !== 'light')
+addEventListener('pywebviewready', titleBar)
+theme()
+matchMedia('(prefers-color-scheme: light)').addEventListener('change', theme)  // only while no choice is saved
+$('#themeBtn').onclick = () => { state.theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'; theme(); save() }
+
+// Heikin Ashi: the chart gets these candles; cur, the live price and the FVG keep the real ones
+const ha = () => state.last.type === 'heikin_ashi'
+let haTail = []  // last Heikin Ashi candles shown, oldest first
+function haOf (bar) {  // a live bar (new, or an update of one shown) on the Heikin Ashi candle before it
+  let i = haTail.findIndex(h => h.timestamp >= bar.timestamp)
+  if (i < 0) i = haTail.length
+  const h = heikinAshi([bar], haTail[i - 1])[0]
+  haTail = [...haTail.slice(0, i), h].slice(-3)
+  return h
+}
+
+// loadGen changes when the user picks another chart, liveGen when the live feed is replaced
+let loadGen = 0, liveGen = 0, ws = null, poll = null, retry = null, cur = null
+let mt5Moves = 0  // times the chart's newest MT5 bar gained volume between two polls (subscribeBar): 2 = market open
+let replay = null  // { end, queue, push, timer, speed, busy } while replaying, see "Replay"
+function retryIn (ms) { clearTimeout(retry); retry = setTimeout(() => chart.resetData(), ms) }
+function stopLive () { liveGen++; clearInterval(poll); ws?.close(); ws = null }
+
+chart.setDataLoader({
+  async getBars ({ type, timestamp, callback }) {
+    const { source, symbol, tf } = state.last, my = loadGen
+    if (!symbol || (type !== 'init' && type !== 'forward')) return callback([], false)
+    try {
+      // first page 1000 bars (Structure at N=50 needs them; measured 28/11/2026: no slower per tick), older pages 500.
+      // 1000 is the most Binance spot and our MT5 server give in one request
+      const page = type === 'init' ? 1000 : 500
+      let bars = await fetchBars(source, symbol, tf, type === 'forward' ? timestamp : replay?.end ?? null, page)
+      if (my !== loadGen) return  // user moved on
+      const more = bars.length >= page  // a full page: older bars may exist (the replay filter below can drop one)
+      if (type === 'init' && replay) {  // the chart gets the bars closed by then: a longer candle still open would show the future
+        replay.queue = null
+        const next = await fetchBars(source, symbol, tf, replay.end + 500 * MS[tf])
+        if (my !== loadGen) return
+        bars = bars.filter(b => b.timestamp + MS[tf] <= replay.end)
+        replay.queue = next.filter(b => b.timestamp > (bars.at(-1)?.timestamp ?? -Infinity))
+      }
+      if (type === 'init') cur = bars.at(-1) || null
+      const shown = ha() ? heikinAshi(bars) : bars  // ponytail: older bars get their own Heikin Ashi start, the join is a little off
+      if (type === 'init') haTail = shown.slice(-3)
+      callback(shown, { forward: more, backward: false })
+      if (type === 'init') {
+        restoreDrawings(); ok(); tick(cur?.close)
+        const key = source + ' ' + symbol  // the gaps of the chart's own timeframe use these bars
+        if (extra.key !== key) extra = { key, bars: {}, busy: {}, deep: {} }
+        if (!replay && !(extra.bars[tf]?.length > 500)) extra.bars[tf] = bars.slice(-500)  // keep a longer history fetched for the volume profile
+        refreshExtras()  // chart first, other timeframes after
+        renderReplay()
+      }
+    } catch (e) {
+      if (my !== loadGen) return  // before the callback: it would empty the chart now on screen
+      error(e)
+      // older bars: "no more" would stop them for good; the library asks again on the next redraw after this
+      if (type === 'forward') return setTimeout(() => { if (my === loadGen) callback([], { forward: true, backward: false }) }, 5000)
+      callback([], false)
+      if (type === 'init' && !e.api) retryIn(5000)
+    }
+  },
+  subscribeBar ({ callback }) {
+    stopLive()
+    const { source, symbol, tf } = state.last, my = liveGen
+    if (!symbol) return
+    if (replay) { replay.push = callback; return }  // no live feed: replayStep() sends the bars
+    let seen = 0  // newest bar start seen: a newer one means the previous candle closed
+    const feed = bar => {
+      if (my !== liveGen) return
+      cur = bar; callback(ha() ? haOf(bar) : bar); tick(bar.close); ok()
+      if (bar.timestamp > seen) { seen = bar.timestamp; refreshExtras() }
+    }
+    if (source === 'mt5') {  // the MT5 module has no push feed: ask for the last two bars 4 times a second
+      let busy = false, vol = null  // vol: [start, volume] of the newest bar at the last poll
+      mt5Moves = 0
+      poll = setInterval(async () => {
+        if (busy) return  // a slow answer: skip a turn instead of piling up requests
+        busy = true
+        try {
+          const bars = await fetchBars(source, symbol, tf, null, 2), b = bars.at(-1)
+          if (my !== liveGen) return
+          // back after over 10 s without data (PC asleep, MT5 unreachable): the bars in between come only with a reload
+          if (lastOk && Date.now() - lastOk > 10000) return retryIn(0)
+          // Market open = the same bar gains volume between polls, twice (once could be the terminal catching up on
+          // history). Only then is the broker clock read (brokerOffset); never read before: read it now
+          if (b && vol && b.timestamp === vol[0] && b.volume > vol[1] && ++mt5Moves === 2 && state.mt5Offset == null) refreshExtras()
+          if (b) vol = [b.timestamp, b.volume]
+          // the older of the two only when it is still `cur` (its final values as a new candle opens): an older close would
+          // move the price back and trip alerts
+          bars.filter(b => !cur || b.timestamp >= cur.timestamp).forEach(feed)
+        } catch (e) { if (my === liveGen) error(e) } finally { busy = false }
+      }, 250)
+      return
+    }
+    const s = symbol.toLowerCase(), streams = [`${s}@kline_${tf}`]
+    // spot candles above 1s are pushed every 2 s: the 1s stream fills the gap
+    // only up to 1D: longer candles do not start on UTC multiples of their length (weeks start on Monday)
+    if (source === 'binance' && tf !== '1s' && MS[tf] <= MS['1d']) streams.push(`${s}@kline_1s`)
+    ws = new WebSocket(`${SRC[source].ws}/stream?streams=${streams.join('/')}`)
+    ws.onmessage = e => {
+      const k = JSON.parse(e.data).data?.k
+      if (!k) return
+      const bar = { timestamp: k.t, open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v }
+      if (k.i === tf) return cur && k.t < cur.timestamp ? null : feed(bar)
+      const start = k.t - k.t % MS[tf]  // Binance candles start on UTC multiples of the timeframe
+      if (!cur || start < cur.timestamp) return
+      feed(start === cur.timestamp ? { ...cur, close: bar.close, high: Math.max(cur.high, bar.high), low: Math.min(cur.low, bar.low) } : { ...bar, timestamp: start })
+    }
+    ws.onclose = () => { if (my === liveGen) { status(false, 'Fermo · riconnessione…'); retryIn(2000) } }
+  },
+  unsubscribeBar: stopLive,
+})
+// Watchdog. MT5: 10 s without data = stale. Sockets can die silently (sleep, network change):
+// ponytail: 60 s of silence = reconnect, even on a quiet symbol
+setInterval(() => {
+  if (!lastOk || replay) return
+  const silent = Date.now() - lastOk
+  if (state.last.source === 'mt5') { if (silent > 10000) status(false, 'Fermo · ultimo dato ' + new Date(lastOk).toLocaleTimeString('it-IT')) }
+  else if (silent > 60000) { lastOk = Date.now(); retryIn(0) }
+}, 2000)
+
+// Time left before the candle closes. MT5 bars are on the broker clock: only once its offset is known.
+// Not for seconds (too fast) nor months (their length varies)
+// Now on the data source's clock (MT5: the broker's; offset never seen: UTC, as brokerOffset). Replay: its end
+const srcNow = () => replay ? replay.end : Date.now() + (state.last.source === 'mt5' ? state.mt5Offset ?? 0 : 0)
+// Has the bar ended? With the market closed (weekend) the newest bar is finished, not forming
+const doneBy = (b, k) => !!b && b.timestamp + MS[k] <= srcNow()
+// The chart's newest bar (structure.js). A declaration: an indicator may compute an empty list before this line runs
+function lastDone (list) { return list.length > 0 && doneBy(list.at(-1), state.last.tf) }
+const two = n => String(n).padStart(2, '0')
+function countdown () {
+  const { source, tf } = state.last, off = source === 'mt5' ? state.mt5Offset : 0
+  const left = cur && off != null && !['second', 'month'].includes(TFS[tf]?.[0]) ? cur.timestamp + MS[tf] - off - Date.now() : -1
+  const s = Math.ceil(left / 1000), d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60)
+  $('#left').textContent = left <= 0 || left > MS[tf] ? '' : d ? `${d}g ${two(h)}h` : h ? `${h}:${two(m)}:${two(s % 60)}` : `${two(m)}:${two(s % 60)}`  // closed market: nothing
+}
+setInterval(countdown, 1000)
+
+// --- Saving ----------------------------------------------------------------------
+const key = () => state.last.source + ':' + state.last.symbol
+// Where this chart's drawings are kept: per symbol and, for sheets copied since 28/11/2026, per sheet (dset). Older sheets share them
+const dk = () => { const s = app.state, d = s.tabs?.find(t => t.id === s.tab)?.dset; return (d ? d + '|' : '') + key() }
+let saveTimer = null
+function save () {
+  if (SIDE) { const { split, side, ...v } = snap(); parent.state.side = v; return parent.save() }
+  if (noSave) return say(noSave, 'state')
+  const t = curTab(); if (t) t.view = snap()  // the open sheet keeps what is on screen
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => hasServer ? get('/api/state', state).then(() => unsay('save'), e => say('Salvataggio non riuscito: ' + e.message, 'save'))
+    : saveLocal(), 300)
+}
+// The browser keeps about 5 MB per site; full (many copied sheets with drawings) or blocked: say it instead of failing quietly
+function saveLocal () {
+  try { localStorage.setItem('grafici', JSON.stringify(state)); unsay('save') } catch (e) { say('Salvataggio nel browser non riuscito: ' + e.message, 'save') }
+}
+// Earlier and undone versions of this symbol's drawings, as JSON. One history for both charts: the frame uses the first's
+const hist = SIDE ? parent.hist : { key: null, undo: [], redo: [] }
+window.hist = hist
+let shownKey = null  // whose drawings are on the chart: until a new symbol's arrive, the old ones are never saved under it
+// Timeframes a drawing shows on, by overlay id (the library keeps no own fields): 'le:4h' = 4h and smaller, 'eq:4h' = only 4h, none = all
+const tfOf = {}
+const onTf = t => { if (!t) return true; const [m, k] = t.split(':'), cur = state.last.tf; return m === 'eq' ? k === cur : MS[cur] <= MS[k] }
+// copies, not the library's live objects: an edit changes them in place and would also change the saved version
+const asSaved = o => ({ name: o.name, points: o.points.map(p => ({ timestamp: p.timestamp, value: p.value })), extendData: structuredClone(o.extendData),
+  ...(o.styles?.line && { styles: structuredClone(o.styles) }), ...(o.lock && { lock: true }), ...(tfOf[o.id] && { tf: tfOf[o.id] }) })
+// Creates a saved drawing on the chart, hidden on the timeframes it is not for
+function addSaved ({ tf, ...d }) {
+  const id = chart.createOverlay({ ...d, mode: mode(), visible: !state.hideDrawings && onTf(tf), ...handlers })
+  if (tf) tfOf[id] = tf
+}
+// One save after the current events: removing 300 drawings (restore, clear) fires 300 onRemoved, one save each was N²
+let persistQueued = 0
+const persistSoon = () => { if (!persistQueued) persistQueued = setTimeout(() => { persistQueued = 0; persistDrawings() }) }
+function persistDrawings () {
+  if (shownKey !== dk() || hist.key !== dk()) return  // hist.key: the other chart may already be on another symbol
+  const now = chart.getOverlays().filter(o => o.id !== drawing && o.points.length && o.points.every(p => p.timestamp)).map(asSaved)
+  const before = JSON.stringify(state.drawings[dk()] || [])
+  if (JSON.stringify(now) === before) return
+  hist.undo.push(before); if (hist.undo.length > 50) hist.undo.shift()
+  hist.redo = []
+  state.drawings[dk()] = now
+  other()?.restoreDrawings?.()  // same object: the other chart only redraws
+  renderDock(); other()?.renderDock?.(); save()
+}
+// Undo and redo: move the current version to one stack and take the other's top
+function step (from, to) {
+  if (!from.length || shownKey !== dk() || hist.key !== dk()) return
+  to.push(JSON.stringify(state.drawings[dk()] || []))
+  state.drawings[dk()] = JSON.parse(from.pop())
+  restoreDrawings(); other()?.restoreDrawings?.(); renderDock(); other()?.renderDock?.(); save()
+}
+const undo = () => step(hist.undo, hist.redo), redo = () => step(hist.redo, hist.undo)
+// Copy and paste: in memory, also across symbols; on the same symbol the copy lands 5 bars later
+let clip = null
+function copyDrawing () { const o = selected && chart.getOverlays({ id: selected })[0]; if (o) clip = { from: dk(), d: asSaved(o) } }
+function pasteDrawing () {
+  if (!clip) return
+  const shift = clip.from === dk() ? MS[state.last.tf] * 5 : 0
+  const { tf, ...rest } = clip.d  // a copy hidden on this timeframe could not be seen: it goes on all of them
+  const d = { ...rest, ...(onTf(tf) && tf && { tf }), points: clip.d.points.map(p => ({ ...p, timestamp: p.timestamp + shift })) }
+  showDrawings(true)
+  addSaved(d)
+  persistSoon()
+}
+// Hide all drawings of every symbol; drawing a new one shows them again
+function showDrawings (on) {
+  if (!state.hideDrawings === on) return
+  state.hideDrawings = !on
+  for (const o of chart.getOverlays()) chart.overrideOverlay({ id: o.id, visible: on && (o.id === drawing || onTf(tfOf[o.id])) })
+  renderDock(); save()
+}
+function toggleLock () {
+  const o = selected && chart.getOverlays({ id: selected })[0]; if (!o) return
+  chart.overrideOverlay({ id: selected, lock: !o.lock }); renderLook(); persistSoon()
+}
+// magnet: points snap to open, high, low, close. state.magnet: false, true (near the candle) or 'strong' (always).
+// magnetFlip: Ctrl held: off becomes strong, on becomes off, until Ctrl is let go
+let magnetFlip = false
+const magnetNow = () => magnetFlip ? (state.magnet ? false : 'strong') : state.magnet
+const mode = () => ({ strong: 'strong_magnet', true: 'weak_magnet' })[magnetNow()] || 'normal'
+let pressedFrom = null, shiftHeld = false  // prices at the start of a drag; Shift as the mouse last saw it
+addEventListener('mousemove', e => { shiftHeld = e.shiftKey }, true)
+const handlers = {
+  // the tool stays on for the next drawing until Esc or the pointer; a text opens its field on the chart (it saves at the end)
+  onDrawEnd: e => {
+    drawing = null
+    const o = e?.overlay; if (o?.name === 'rect') chart.overrideOverlay({ id: o.id, points: o.points })  // adds the side handles (overlays.js)
+    const text = NEEDS_TEXT.includes(o?.name)
+    if (!text) persistSoon()
+    setTimeout(() => { setTool(tool); if (text) editNote(o.id) })
+  },
+  // Shift while dragging a drawing or one of its points: the prices stay, only the time moves
+  onPressedMoveStart: e => { pressedFrom = e.overlay.points.map(p => p.value) },
+  onPressedMoving: e => { if (shiftHeld && pressedFrom) e.overlay.points.forEach((p, i) => { if (pressedFrom[i] != null) p.value = pressedFrom[i] }) },
+  onPressedMoveEnd: () => { pressedFrom = null; renderLook(); persistSoon() },
+  onRemoved: e => { if (e?.overlay?.id === selected) { selected = null; renderLook() } persistSoon() },
+  onSelected: e => { selected = e.overlay.id; renderLook() },
+  // the library selects only when the clicked drawing changes: after a tool or Esc it still thinks this one is chosen
+  onClick: e => { if (selected !== e.overlay.id) { selected = e.overlay.id; renderLook() } },
+  onDeselected: () => { selected = null; renderLook() },
+  onDoubleClick: e => editNote(e.overlay.id),
+}
+function restoreDrawings () {
+  if (drawing && shownKey !== dk()) setTool('cursor')  // another symbol: a half-drawn one has the old prices
+  shownKey = dk()
+  for (const o of chart.getOverlays()) if (o.id !== drawing) chart.removeOverlay({ id: o.id })  // same symbol: a half-drawn one stays, its tool goes on
+  selected = null; renderLook()
+  for (const d of state.drawings[dk()] || []) if (TOOL[d.name]) addSaved(d)
+}
+
+// --- Sheets: saved charts. Each keeps symbol, timeframe, type, indicators and their settings, scale.
+// Drawings stay per symbol: two sheets on the same symbol share them.
+const TAB_KEYS = ['last', 'indicators', 'indSet', 'fvgTfs', 'axis', 'split', 'side', 'cmp']
+const clone = o => JSON.parse(JSON.stringify(o))
+const snap = () => clone(Object.fromEntries(TAB_KEYS.map(k => [k, state[k]])))
+const curTab = () => state.tabs?.find(t => t.id === state.tab)
+function openTab (id) {
+  const t = state.tabs.find(x => x.id === id); if (!t || id === state.tab) return
+  save()
+  state.indicators.forEach(n => applyIndicator(n, false))
+  state.tab = id; Object.assign(state, { split: false, side: null }, clone(t.view))  // older sheets have no split
+  $('#side')?.remove(); renderSplit()  // the frame starts again with this sheet's second chart
+  indEdit = null; applyOwn(); setAxis(state.axis); chart.setStyles({ candle: { type: candleType(state.last.type) } })
+  state.indicators.forEach(n => applyIndicator(n, true)); applyCmp()
+  load()  // setSymbol always reloads the candles, Heikin Ashi or not
+}
+function newTab () {
+  save()
+  const c = curTab(), id = Date.now(), pre = c?.dset ? c.dset + '|' : ''
+  const t = { id, name: c?.name ? c.name + ' (copia)' : '', view: snap(), dset: id }  // a copy of this one, with a copy of its drawings
+  for (const k of Object.keys(state.drawings)) if (pre ? k.startsWith(pre) : !k.includes('|')) state.drawings[id + '|' + k.slice(pre.length)] = clone(state.drawings[k])
+  state.tabs.splice(state.tabs.indexOf(c) + 1, 0, t); state.tab = t.id
+  Object.assign(hist, { key: dk(), undo: [], redo: [] }); restoreDrawings(); other()?.restoreDrawings?.()  // same drawings on screen, now the copy's
+  renderTabs(); save()
+}
+// Back to the starting look: colours, chart type, scale, indicators and their settings, tools. Drawings, sheets, watchlist, theme stay
+const LOOK_KEYS = ['look', 'axis', 'indicators', 'indSet', 'fvgTfs', 'favs', 'drawStyle', 'magnet', 'legend']
+const lookOf = s => clone({ ...Object.fromEntries(LOOK_KEYS.filter(k => k in s).map(k => [k, s[k]])), type: s.last.type })
+const START = lookOf(state)
+function applyLook (v) {
+  const was = ha()
+  state.indicators.forEach(n => applyIndicator(n, false))
+  for (const k of LOOK_KEYS) k in v ? (state[k] = clone(v[k])) : delete state[k]
+  state.last.type = v.type
+  indEdit = null; applyOwn(); setAxis(state.axis); theme(); chart.setStyles({ candle: { type: candleType(state.last.type) } })
+  state.indicators.forEach(n => applyIndicator(n, true))
+  if (ha() !== was) chart.resetData()
+  renderDock(); renderControls(); save(); refreshExtras()
+}
+function resetLook () { const was = lookOf(state); applyLook(START); say('Aspetto iniziale', null, ['Annulla', () => applyLook(was)]) }
+// Double click on a sheet: rename it. Empty name: the symbol again
+$('#sheetList').ondblclick = e => {
+  const s = e.target.closest('.sheet'), t = s && state.tabs.find(x => x.id === +s.dataset.id); if (!t) return
+  const inp = Object.assign(document.createElement('input'), { className: 'rename', value: t.name || '', placeholder: s.querySelector('.nm').textContent })
+  inp.setAttribute('aria-label', 'Nome della scheda'); s.querySelector('.open').replaceWith(inp); inp.select()
+  inp.onblur = () => { t.name = inp.value.trim().slice(0, 40); renderTabs(); save() }
+  inp.onkeydown = ev => { ev.stopPropagation(); if (ev.key === 'Enter') inp.blur(); if (ev.key === 'Escape') { inp.onblur = null; renderTabs() } }
+}
+function closeTab (id) {
+  if (state.tabs.length < 2) return
+  const i = state.tabs.findIndex(t => t.id === id), [t] = state.tabs.splice(i, 1)  // ponytail: its own drawings (dset) stay saved, for Riapri; clean up if the file grows
+  if (id === state.tab) { state.tab = null; openTab(state.tabs[Math.min(i, state.tabs.length - 1)].id) } else { renderTabs(); save() }
+  say(`Scheda ${t.view.last.symbol || 'vuota'} ${tfLabel(t.view.last.tf)} chiusa`, null, ['Riapri', () => { state.tabs.splice(Math.min(i, state.tabs.length), 0, t); openTab(t.id) }])  // × is easy to hit by mistake
+}
+function renderTabs () {
+  if (!state.tabs) return
+  $('#sheetList').innerHTML = state.tabs.map((t, i) => { const v = t.id === state.tab ? state.last : t.view.last
+    return `<div class="sheet" role="tab" draggable="true" data-id="${t.id}" aria-selected="${t.id === state.tab}">` +
+      `<button class="open" aria-label="Scheda ${i + 1}: ${v.symbol || 'vuota'} ${tfLabel(v.tf)}"><span class="nm"></span><span class="tf">${tfLabel(v.tf)}</span></button>` +
+      `<button class="x" aria-label="Chiudi la scheda ${i + 1}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>` }).join('')
+  $('#sheetList').querySelectorAll('.nm').forEach((s, i) => { s.textContent = state.tabs[i].name || (i === state.tabs.indexOf(curTab()) ? state.last : state.tabs[i].view.last).symbol || 'Vuota' })
+  $('#sheetList [aria-selected="true"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+}
+$('#sheetList').onclick = e => {
+  const s = e.target.closest('.sheet'); if (!s) return
+  e.target.closest('.x') ? closeTab(+s.dataset.id) : openTab(+s.dataset.id)
+}
+$('#sheetList').onauxclick = e => { const s = e.target.closest('.sheet'); if (s && e.button === 1) closeTab(+s.dataset.id) }  // middle click closes
+$('#newSheet').onclick = newTab
+// Drag a sheet to reorder: a bar shows where it lands
+let dragId = null
+$('#sheetList').ondragstart = e => { const s = e.target.closest('.sheet'); dragId = +s.dataset.id; s.classList.add('drag'); e.dataTransfer.effectAllowed = 'move' }
+$('#sheetList').ondragover = e => {
+  const s = e.target.closest('.sheet'); if (!s || dragId == null) return
+  e.preventDefault(); $('#sheetList').querySelectorAll('.over').forEach(x => x.classList.remove('over')); s.classList.add('over')
+}
+$('#sheetList').ondrop = e => {
+  const s = e.target.closest('.sheet'); if (!s || dragId == null) return
+  e.preventDefault(); if (+s.dataset.id === dragId) return  // dropped on itself
+  const t = state.tabs.find(x => x.id === dragId); state.tabs = state.tabs.filter(x => x !== t)
+  state.tabs.splice(state.tabs.findIndex(x => x.id === +s.dataset.id), 0, t); renderTabs(); save()
+}
+$('#sheetList').ondragend = () => { dragId = null; renderTabs() }
+

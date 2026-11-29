@@ -1,0 +1,47 @@
+# tradepoor
+
+Grafici di mercato gratuiti, da guardare e disegnare, per MetaTrader 5. App per Windows, senza account e senza chiavi.
+*Free market charts you can draw on, for MetaTrader 5. Windows app, no account, no keys. Interface in Italian.*
+
+## Cosa fa
+- Pensata per chi fa trading di CFD e future con MetaTrader 5: grafici dal vivo del tuo broker, conto, posizioni e
+  ordini (solo demo) dal terminale MT5 aperto sul PC.
+- Anche Binance Spot e Futures (dati pubblici, senza chiave).
+- 61 strumenti da disegno, con calamita, annulla e preferiti.
+- 39 indicatori, tra cui FVG su più timeframe, livelli e sessioni, struttura, liquidità, volume profile.
+- Schede, watchlist, avvisi, replay, confronto tra simboli, schermo diviso, tema chiaro e scuro.
+- Foto del grafico, esportazione CSV, esportazione e importazione dei disegni.
+
+## Come si usa
+**Scarica** (Windows 10 o 11, niente da installare):
+1. Apri [Releases](https://github.com/francescomposto/tradepoor/releases/latest) e scarica `tradepoor-windows.zip`.
+2. Tasto destro sullo zip → "Estrai tutto".
+3. Nella cartella estratta apri `Grafici.exe`. Per un collegamento: tasto destro su `Grafici.exe` → "Mostra altre
+   opzioni" → "Invia a" → "Desktop".
+
+L'app non è ancora firmata, quindi Windows avvisa. Se compare "Windows ha protetto il PC": "Ulteriori informazioni"
+→ "Esegui comunque". Se invece Windows la blocca senza scelta, sul PC è acceso il "Controllo intelligente delle app":
+in quel caso aspetta la versione firmata (in arrivo) o usa l'app dal codice, qui sotto.
+
+**Dal codice** (Windows, Python 3.12):
+```
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python app.py
+```
+- MetaTrader 5 si collega da solo al terminale già aperto (qualunque broker); l'app non lo apre mai.
+  Al primo avvio si apre sui suoi simboli. `--no-mt5`: non toccare MetaTrader 5.
+- `--server`: solo il server locale, poi apri l'indirizzo stampato nel browser.
+- `--check`: controllo automatico.
+
+Con MetaTrader 5 gli ordini partono solo su un **conto demo** e chiedono conferma a ogni invio.
+
+## Avvertenza
+È uno strumento per guardare i grafici, non un consiglio di investimento. Nessuna garanzia: usalo a tuo rischio.
+
+## Licenza
+MIT, vedi [LICENSE](LICENSE).
+Usa [KLineChart](https://github.com/klinecharts/KLineChart) 10.1.1 (Apache-2.0) e parti adattate da
+[KLineChart Pro](https://github.com/klinecharts/pro) 0.1.1 (Apache-2.0, modifiche descritte in `web/overlays.js`);
+l'app per il computer usa [pywebview](https://github.com/r0x0r/pywebview) (BSD-3) e il pacchetto
+[MetaTrader5](https://pypi.org/project/MetaTrader5/) (MIT). Non è collegato a TradingView, Binance o MetaQuotes.
