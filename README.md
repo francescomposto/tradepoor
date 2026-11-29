@@ -13,11 +13,12 @@ Grafici di mercato gratuiti, da guardare e disegnare, per MetaTrader 5. App per 
 - Foto del grafico, esportazione CSV, esportazione e importazione dei disegni.
 
 ## Come si usa
-**Scarica** (Windows 10 o 11, niente da installare):
-1. Apri [Releases](https://github.com/francescomposto/tradepoor/releases/latest) e scarica `tradepoor-windows.zip`.
-2. Tasto destro sullo zip → "Estrai tutto".
-3. Nella cartella estratta apri `tradepoor.exe`. Per un collegamento: tasto destro su `tradepoor.exe` → "Mostra altre
-   opzioni" → "Invia a" → "Desktop".
+**Installa** (Windows 10 o 11): apri [Releases](https://github.com/francescomposto/tradepoor/releases/latest),
+scarica `tradepoor-setup.exe` e aprilo. Non chiede la password di amministratore; si disinstalla da Impostazioni →
+App. Le tue schede restano in `%APPDATA%\tradepoor`.
+
+**Senza installare**: scarica `tradepoor-windows.zip`, tasto destro → "Estrai tutto", poi apri `tradepoor.exe`
+nella cartella estratta.
 
 L'app non è ancora firmata, quindi Windows avvisa. Se compare "Windows ha protetto il PC": "Ulteriori informazioni"
 → "Esegui comunque". Se invece Windows la blocca senza scelta, sul PC è acceso il "Controllo intelligente delle app":
