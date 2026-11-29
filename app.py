@@ -1,6 +1,6 @@
 """Charting prototype: a desktop window with one chart.
 
-Data: the local MetaTrader 5 terminal (on unless --no-mt5) and Binance public market data.
+Data: the local MetaTrader 5 terminal (Windows only, on unless --no-mt5) and Binance public market data.
 
   python app.py            desktop window
   python app.py --server   local server only, open the printed URL in a browser
@@ -25,9 +25,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent
 WEB = ROOT / "web"
-# as tradepoor.exe the code sits in a folder a rebuild wipes: the state lives in %APPDATA%\tradepoor instead
-STATE_FILE = (Path(os.environ["APPDATA"]) / "tradepoor" if getattr(sys, "frozen", False) else ROOT) / "state.json"
-USE_MT5 = "--no-mt5" not in sys.argv  # --mt5 is still accepted: older shortcuts pass it
+WINDOWS = sys.platform == "win32"
+# built (tradepoor.exe, tradepoor.app) the code sits in a folder a rebuild wipes: the state lives in
+# %APPDATA%\tradepoor (Windows) or ~/Library/Application Support/tradepoor (Mac) instead
+APP_DATA = Path(os.environ["APPDATA"]) if WINDOWS else Path.home() / "Library" / "Application Support"
+STATE_FILE = (APP_DATA / "tradepoor" if getattr(sys, "frozen", False) else ROOT) / "state.json"
+# MetaTrader5 exists only for Windows. --mt5 is still accepted: older shortcuts pass it
+USE_MT5 = WINDOWS and "--no-mt5" not in sys.argv
 PORT = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 0
 MT5_PATH = r"C:\Program Files\MetaTrader 5\terminal64.exe"  # preferred when several terminals run
 # Page keys (Binance's names, "1M" = month) -> MT5 timeframe names
@@ -75,9 +79,9 @@ def _terminal():
 
 
 def _mt5():
-    import MetaTrader5 as mt5
     if not USE_MT5:
-        raise RuntimeError("MT5 spento: l'app è partita con --no-mt5")
+        raise RuntimeError("MT5 spento: l'app è partita con --no-mt5" if WINDOWS else "MT5 esiste solo per Windows")
+    import MetaTrader5 as mt5
     path = None if mt5.terminal_info() else _terminal()
     if mt5.terminal_info() is None and not path:
         raise Downloading("MT5 è chiuso: aprilo e il grafico riprende da solo.")
@@ -356,7 +360,7 @@ _state_lock = threading.Lock()  # two saves at once would share the .tmp file
 
 def save_state(data, path=STATE_FILE):
     tmp = path.with_suffix(".tmp")
-    path.parent.mkdir(exist_ok=True)  # %APPDATA%\tradepoor on the first save of tradepoor.exe
+    path.parent.mkdir(exist_ok=True)  # APP_DATA/tradepoor on the first save of the built app
     with _state_lock:
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         backup_daily(path)
@@ -419,6 +423,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(200, SOURCES[q["source"]][1]())
             if url.path == "/api/state":
                 return self._json(200, load_state())
+            if url.path == "/api/mt5":  # the page hides MT5 (source, account, orders) when off
+                return self._json(200, {"on": USE_MT5})
             if url.path == "/api/tv":
                 return self._json(200, tv_fetch(q.get("url", "")))
         except Refused as e:
@@ -518,7 +524,9 @@ def check():
     assert answer("POST", "/api/order", **{"Content-Type": "text/plain"}) == 403, "server: form post allowed"
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5); c.request("GET", "/indicators.js")
     assert c.getresponse().getheader("Cache-Control") == "no-cache", "server: page files may be served stale"
-    print("ok server refuses other hosts and origins")
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5); c.request("GET", "/api/mt5")
+    assert json.load(c.getresponse()) == {"on": USE_MT5}, "server: /api/mt5 does not say whether MT5 is on"
+    print("ok server refuses other hosts and origins, says whether MT5 is on")
 
     # TradingView link: only its chart pages; drawings out of a made-up page (layout as a JSON string in JSON)
     for bad in ("http://it.tradingview.com/chart/x/", "https://tradingview.com.evil.example/chart/x/",
@@ -568,10 +576,10 @@ if __name__ == "__main__":
         print(start_server(), flush=True)
         threading.Event().wait()
     else:
-        import ctypes
         import webview
-        # own taskbar button and icon, not grouped under "Python"
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("tradepoor.grafici")
+        if WINDOWS:  # own taskbar button and icon, not grouped under "Python"
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("tradepoor.grafici")
         w = webview.create_window("tradepoor", start_server(), width=1400, height=860, min_size=(900, 560),
                                   background_color="#0e1014")
         # the page saves 300 ms after a change: a close right after would lose it. This runs on the window's thread
@@ -581,5 +589,6 @@ if __name__ == "__main__":
         def title_bar(dark):  # the page calls this: the title bar follows the page's theme, not Windows'
             from webview.platforms.winforms import DwmSetWindowAttribute
             DwmSetWindowAttribute(w.native.Handle.ToInt32(), 20, int(bool(dark)))  # 20: immersive dark mode
-        w.expose(title_bar)
+        if WINDOWS:  # the Mac draws its own title bar
+            w.expose(title_bar)
         webview.start(icon=str(Path(__file__).parent / "web" / "icon.ico"))

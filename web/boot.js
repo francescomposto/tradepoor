@@ -115,18 +115,21 @@ async function mt5First () {
     state.drawings = p.drawings; Object.assign(state.last, { source: p.last.source, symbol: p.last.symbol })
     document.body.classList.add('side')
   } else {
-    try { const saved = await get('/api/state'); Object.assign(state, saved); hasServer = true; if (!Object.keys(saved).length) await mt5First() } catch (e) {
+    let fresh = false
+    try { const saved = await get('/api/state'); Object.assign(state, saved); hasServer = true; fresh = !Object.keys(saved).length } catch (e) {
       if (e.api) {  // the server is there, its file is not readable: start empty but never save over it
         hasServer = true; noSave = `Le impostazioni salvate (state.json) non si leggono: ${e.message}. L'app non salva niente finché non le sistemi.`
         say(noSave, 'state')
       } else try { Object.assign(state, JSON.parse(localStorage.getItem('grafici') || '{}')) } catch {}
     }
-    if (state.last.source === 'mt5' && !hasServer) Object.assign(state.last, { source: 'binance', symbol: 'BTCUSDT' })
+    if (hasServer) hasMt5 = !!(await get('/api/mt5').catch(() => ({}))).on
+    if (fresh && hasMt5) await mt5First()
+    if (state.last.source === 'mt5' && !hasMt5) Object.assign(state.last, { source: 'binance', symbol: 'BTCUSDT' })
     if (!state.tabs?.length) { state.tabs = [{ id: 1, name: '', view: snap() }]; state.tab = 1 }  // older saves: one sheet with what was open
     if (!curTab()) state.tab = state.tabs[0].id
     if (!state.vpDefault) { state.tabs.forEach(t => t.view.indicators.includes('VP') || t.view.indicators.push('VP')); state.vpDefault = true }  // on by default, once: switching it off stays off
     Object.assign(state, clone(curTab().view))
-    $('#mt5Info').hidden = !hasServer; $('#acBtn').parentElement.hidden = $('#tvBtn').parentElement.hidden = !hasServer
+    $('#mt5Info').hidden = $('#acBtn').parentElement.hidden = !hasMt5; $('#tvBtn').parentElement.hidden = !hasServer
   }
   applyOwn(); theme(); setAxis(state.axis)
   chart.setStyles({ candle: { type: candleType(state.last.type) } })

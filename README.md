@@ -6,7 +6,7 @@ Grafici di mercato gratuiti, da guardare e disegnare, per MetaTrader 5. App per 
 ## Cosa fa
 - Pensata per chi fa trading di CFD e future con MetaTrader 5: grafici dal vivo del tuo broker, conto, posizioni e
   ordini (solo demo) dal terminale MT5 aperto sul PC.
-- Anche Binance Spot e Futures (dati pubblici, senza chiave).
+- Anche Binance Spot e Futures, Hyperliquid e Lighter (dati pubblici, senza chiave): crypto, indici, forex, oro, azioni.
 - 61 strumenti da disegno, con calamita, annulla e preferiti.
 - 39 indicatori, tra cui FVG su più timeframe, livelli e sessioni, struttura, liquidità, volume profile.
 - Schede, watchlist, avvisi, replay, confronto tra simboli, schermo diviso, tema chiaro e scuro.
@@ -58,6 +58,8 @@ user or the person installing or operating it. In detail:
 - MetaTrader 5: the app talks only to the MT5 terminal already open on the same PC; the terminal talks to your broker.
 - Binance: market prices are downloaded from Binance's public servers (no account, no key) when a Binance symbol is
   open or in the watchlist. [Binance privacy policy](https://www.binance.com/en/privacy).
+- Hyperliquid and Lighter: market prices are downloaded from their public servers (no account, no key) when one of
+  their symbols is open, in the watchlist or in the symbol search.
 - TradingView: a shared chart link is read only when you paste it. [TradingView privacy policy](https://www.tradingview.com/privacy-policy/).
 - No analytics, no account, no telemetry. Settings and drawings stay in `%APPDATA%\tradepoor` on your PC.
 

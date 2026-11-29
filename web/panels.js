@@ -9,7 +9,7 @@ function wlSync () {
   const my = ++wlGen; wlSocks.forEach(s => s.close()); wlSocks = []
   if (!state.wlOpen) return
   const mt5 = state.watch.filter(w => w.source === 'mt5').map(w => w.symbol)
-  if (mt5.length && hasServer) {  // looks like a socket to wlPaint and to the next wlSync
+  if (mt5.length && hasMt5) {  // looks like a socket to wlPaint and to the next wlSync
     const p = { readyState: 0, busy: false, close () { clearInterval(p.id) } }
     p.id = setInterval(() => {
       if (p.busy) return  // a slow answer: skip a turn instead of piling up requests
@@ -30,6 +30,32 @@ function wlSync () {
     s.onclose = () => { if (my === wlGen) setTimeout(() => my === wlGen && wlSync(), 3000) }  // ponytail: no silence watchdog, a socket that dies quietly shows old prices
     wlSocks.push(s)
   }
+  // Hyperliquid: the daily candle of each symbol, as on Binance. Lighter: the last trade (the day open comes from renderWl)
+  const sock = (src, subs, onData) => {
+    const s = new WebSocket(SRC[src].wss)
+    s.onopen = () => subs.forEach(x => s.send(JSON.stringify(x)))
+    s.onmessage = e => onData(JSON.parse(e.data))
+    s.onclose = () => { if (my === wlGen) setTimeout(() => my === wlGen && wlSync(), 3000) }
+    wlSocks.push(s)
+    return s
+  }
+  const hl = state.watch.filter(w => w.source === 'hl').map(w => w.symbol)
+  if (hl.length) {
+    const s = sock('hl', hl.map(coin => ({ method: 'subscribe', subscription: { type: 'candle', coin, interval: '1d' } })), d => {
+      if (d.channel !== 'candle') return
+      const x = wlData['hl:' + d.data.s] ??= {}; x.o = +d.data.o; x.c = +d.data.c; wlDirty = true
+    })
+    const ping = setInterval(() => s.readyState === 1 ? s.send('{"method":"ping"}') : s.readyState > 1 && clearInterval(ping), 30000)
+  }
+  const lt = state.watch.filter(w => w.source === 'lighter').map(w => w.symbol)
+  if (lt.length) symbolsOf('lighter').then(list => {
+    if (my !== wlGen) return
+    const name = Object.fromEntries(list.map(s => [s.id, s.name]))
+    sock('lighter', list.filter(s => lt.includes(s.name)).map(s => ({ type: 'subscribe', channel: 'trade/' + s.id })), d => {
+      const t = d.trades?.at(-1), x = t && wlData['lighter:' + name[t.market_id]]
+      if (x && x.o != null) { x.c = +t.price; wlDirty = true }
+    })
+  }).catch(() => {})
 }
 // The watchlist and the account take room on the right: the top bar may have to fold (fitBar)
 function roomRight (cls, on) { if (document.body.classList.contains(cls) !== on) { document.body.classList.toggle(cls, on); fitBar() } }
@@ -77,7 +103,7 @@ const dirOf = v => v > 0 ? 'up' : v < 0 ? 'down' : ''
 const lots = v => String(+v.toFixed(8))  // as MT5 has them: 0.005 stays 0.005
 const acPrice = (v, n) => v.toLocaleString('en-US', { minimumFractionDigits: n, maximumFractionDigits: n })  // prices as on the chart and the watchlist
 function acSync () {
-  const on = !!state.acOpen && hasServer
+  const on = !!state.acOpen && hasMt5
   clearInterval(acTimer); acData = null; acError = ''
   chart.removeIndicator({ name: 'POS' })
   if (on) {
@@ -93,7 +119,7 @@ function acSync () {
   renderAc()
 }
 function renderAc () {
-  const on = !!state.acOpen && hasServer, d = acData, cur = d?.currency
+  const on = !!state.acOpen && hasMt5, d = acData, cur = d?.currency
   roomRight('ac', on); $('#acBtn').setAttribute('aria-pressed', on)
   // never old numbers: without a fresh answer the panel shows dashes and why
   $('#acLive').classList.toggle('off', !d); $('#acLiveText').textContent = d ? 'In diretta' : acError ? 'Fermo' : 'Collegamento…'
@@ -392,7 +418,7 @@ const palette = $('#palette')
 let pSrc = 'binance', pIdx = 0, pRows = []
 async function renderPalette () {
   const my = pSrc
-  $('#srcTabs').innerHTML = Object.entries(SRC).filter(([k]) => pMode === 'cmp' ? k === pSrc : k !== 'mt5' || hasServer)
+  $('#srcTabs').innerHTML = Object.entries(SRC).filter(([k]) => pMode === 'cmp' ? k === pSrc : k !== 'mt5' || hasMt5)
     .map(([k, s]) => `<button data-src="${k}" aria-pressed="${k === pSrc}">${s.label}</button>`).join('')
   let all
   try { all = await symbolsOf(pSrc) } catch (e) {
@@ -400,10 +426,11 @@ async function renderPalette () {
     return
   }
   if (my !== pSrc) return
-  const typed = $('#q').value.trim().toUpperCase(), q = ALIAS[typed] || typed
-  if (q) {
-    pRows = all.filter(s => s.name.toUpperCase().includes(q))
-      .sort((a, b) => a.name.toUpperCase().indexOf(q) - b.name.toUpperCase().indexOf(q) || a.name.length - b.name.length)
+  const typed = $('#q').value.trim().toUpperCase(), qs = ALIAS[typed] || [typed], q = qs[0]
+  if (typed) {
+    const at = s => Math.min(...qs.map(w => s.name.toUpperCase().indexOf(w)).filter(i => i >= 0))  // where a searched word starts
+    pRows = all.filter(s => qs.some(w => s.name.toUpperCase().includes(w)))
+      .sort((a, b) => at(a) - at(b) || a.name.length - b.name.length)
   } else {
     const fav = SRC[pSrc].fav.map(n => all.find(s => s.name === n)).filter(Boolean)
     pRows = [...fav, ...all.filter(s => !fav.includes(s))]

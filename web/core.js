@@ -16,10 +16,19 @@ const SRC = {
   binancef: { label: 'Binance Futures', tag: 'Futures', where: 'Binance Futures · ora locale', tfs: BINANCE_TFS,
     rest: 'https://fapi.binance.com/fapi/v1', ws: 'wss://fstream.binance.com/market',
     fav: ['XAUUSDT', 'XAGUSDT', 'CLUSDT', 'NATGASUSDT', 'SPYUSDT', 'QQQUSDT', 'NVDAUSDT', 'TSLAUSDT', 'BTCUSDT', 'ETHUSDT'] },
+  // Hyperliquid and Lighter: public data, no key; perpetual contracts that trade 24/7, also on indices, forex and gold
+  hl: { label: 'Hyperliquid', tag: 'HL', where: 'Hyperliquid · ora locale', tfs: BINANCE_TFS.filter(k => k !== '6h'),
+    rest: 'https://api.hyperliquid.xyz/info', wss: 'wss://api.hyperliquid.xyz/ws',
+    fav: ['xyz:XYZ100', 'xyz:SP500', 'xyz:GOLD', 'xyz:SILVER', 'xyz:CL', 'xyz:EUR', 'xyz:JPY', 'xyz:GBP', 'xyz:JP225', 'xyz:NVDA', 'BTC', 'ETH'] },
+  lighter: { label: 'Lighter', tag: 'Lighter', where: 'Lighter · ora locale', tfs: ['1m', '5m', '15m', '30m', '1h', '4h', '12h', '1d'],
+    rest: 'https://mainnet.zklighter.elliot.ai/api/v1', wss: 'wss://mainnet.zklighter.elliot.ai/stream',
+    fav: ['US100', 'US500', 'XAU', 'XAG', 'WTI', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'BTC', 'ETH'] },
   mt5: { label: 'MetaTrader 5', tag: 'MT5', where: 'MT5 · ora del broker', tfs: Object.keys(TFS).filter(k => !['1s', '3d'].includes(k)), fav: [] },
 }
 const KIND = { COIN: 'Crypto', EQUITY: 'Azione', HK_EQUITY: 'Azione', KR_EQUITY: 'Azione', CN_EQUITY: 'Azione', COMMODITY: 'Materia prima', FX: 'Valute', INDEX: 'Indice' }
-const ALIAS = { ORO: 'XAU', ARGENTO: 'XAG', PETROLIO: 'CL', GAS: 'NATGAS', RAME: 'COPPER', PLATINO: 'XPT', PALLADIO: 'XPD' }
+// Italian words -> the names each source uses (Binance, Hyperliquid, Lighter)
+const ALIAS = { ORO: ['XAU', 'GOLD'], ARGENTO: ['XAG', 'SILVER'], PETROLIO: ['CL', 'WTI', 'BRENTOIL'], GAS: ['NATGAS'], RAME: ['COPPER', 'XCU'],
+  PLATINO: ['XPT', 'PLATINUM'], PALLADIO: ['XPD', 'PALLADIUM'], NASDAQ: ['US100', 'XYZ100', 'QQQ'], SP500: ['US500', 'SP500', 'SPY'], NIKKEI: ['JP225'] }
 const TYPES = { candle_solid: 'Candele piene', candle_up_stroke: 'Candele vuote', heikin_ashi: 'Heikin Ashi', ohlc: 'Barre', area: 'Area' }
 const candleType = t => t === 'heikin_ashi' ? 'candle_solid' : t  // Heikin Ashi: our own candles (getBars), drawn as solid ones
 const INDICATORS = [
@@ -131,7 +140,8 @@ const state = { last: { source: 'binance', symbol: 'BTCUSDT', tf: '1m', type: 'c
 const SIDE = new URLSearchParams(location.search).has('side'), app = SIDE ? parent : window
 window.state = state  // the frame reads it as parent.state
 const other = () => SIDE ? parent : $('#side')?.contentWindow
-let hasServer = false  // true inside the desktop app: state file and MT5 available
+let hasServer = false  // true inside the desktop app: state file, TradingView links
+let hasMt5 = false  // true when app.py reaches MetaTrader 5 (Windows only, not --no-mt5)
 let noSave = ''  // why nothing is saved: state.json there but unreadable, a save would cover it
 let tool = 'cursor', drawing = null, selected = null, lastOk = 0, digits = 2  // drawing: id of the overlay being drawn
 
@@ -149,6 +159,16 @@ const lists = {}
 function symbolsOf (src) {
   return lists[src] ??= (async () => {
     if (src === 'mt5') return get('/api/symbols?source=mt5')
+    if (src === 'hl') {  // the main exchange (crypto) and the ones built on it ("xyz:GOLD")
+      const dexes = (await get(SRC.hl.rest, { type: 'perpDexs' })).map(d => d?.name ?? '')
+      const each = await Promise.all(dexes.map(dex => get(SRC.hl.rest, { type: 'metaAndAssetCtxs', dex })))
+      return each.flatMap(([meta, ctx], i) => meta.universe.map((u, j) => ({ u, px: +ctx[j]?.markPx || 1, main: !dexes[i] })))
+        .filter(({ u }) => !u.isDelisted)
+        // prices: at most 5 significant figures and 6 - szDecimals decimals (Hyperliquid's rule)
+        .map(({ u, px, main }) => ({ name: u.name, digits: Math.max(0, Math.min(6 - u.szDecimals, 4 - Math.floor(Math.log10(px)))), tag: main ? 'Crypto' : '' }))
+    }
+    if (src === 'lighter') return (await get(SRC.lighter.rest + '/orderBooks')).order_books
+      .filter(s => s.status === 'active' && s.market_type === 'perp').map(s => ({ name: s.symbol, id: s.market_id, digits: s.supported_price_decimals }))
     if (src === 'binancef') return (await get(SRC[src].rest + '/exchangeInfo')).symbols.filter(s => s.status === 'TRADING')
       .map(s => ({ name: s.symbol, digits: tickSize(s), tag: KIND[s.underlyingType] || '' }))
     // ponytail: spot list from /ticker/price (160 KB, names only); the full exchangeInfo is several MB
@@ -167,9 +187,30 @@ function fetchBars (...args) {
 }
 async function fetchBarsNow (src, symbol, tf, end, limit = 500) {
   if (src === 'mt5') return get(`/api/bars?source=mt5&symbol=${encodeURIComponent(symbol)}&tf=${tf}&limit=${limit}${end ? '&end=' + end : ''}`)
+  const bar = k => ({ timestamp: k.t, open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v })
+  if (src === 'hl') return byWindows(tf, end, limit, async (from, to) =>
+    (await get(SRC.hl.rest, { type: 'candleSnapshot', req: { coin: symbol, interval: tf, startTime: from, endTime: to } })).map(bar))
+  if (src === 'lighter') {
+    const id = (await symbolsOf(src)).find(s => s.name === symbol)?.id
+    if (id == null) throw Object.assign(new Error(`${symbol} non c'è su Lighter.`), { api: true })
+    return byWindows(tf, end, limit, async (from, to) =>
+      (await get(`${SRC.lighter.rest}/candles?market_id=${id}&resolution=${tf}&start_timestamp=${from}&end_timestamp=${to}&count_back=${limit}`)).c.map(bar))
+  }
   // endTime is inclusive: stop just before the bar we already have
   const rows = await get(`${SRC[src].rest}/klines?symbol=${symbol}&interval=${tf}&limit=${limit}${end ? '&endTime=' + (end - 1) : ''}`)
   return rows.map(k => ({ timestamp: k[0], open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }))
+}
+// Hyperliquid and Lighter answer with the newest bars of a time window, not always as many as asked (Lighter: 500 at most;
+// Hyperliquid: only its newest 5000 per symbol). Ask window after window, older each time, until there are enough
+// or a window comes back empty. ponytail: a gap longer than the window (a halted market) ends the history there
+async function byWindows (tf, end, limit, one) {
+  let out = [], to = end ?? Date.now() + 1  // `to` is exclusive
+  while (out.length < limit) {
+    const rows = (await one(to - (limit - out.length) * MS[tf], to - 1)).filter(b => b.timestamp < to)
+    if (!rows.length) break
+    out = [...rows, ...out]; to = rows[0].timestamp
+  }
+  return out.slice(-limit)
 }
 
 function status (ok, text) {
@@ -355,6 +396,47 @@ chart.setDataLoader({
           bars.filter(b => !cur || b.timestamp >= cur.timestamp).forEach(feed)
         } catch (e) { if (my === liveGen) error(e) } finally { busy = false }
       }, 250)
+      return
+    }
+    // A price inside the open candle, a new candle when it is past its end (candles start on UTC multiples of the timeframe)
+    const price = (p, size, t) => {
+      const start = t - t % MS[tf]
+      if (!cur || start < cur.timestamp) return
+      feed(start === cur.timestamp ? { ...cur, close: p, high: Math.max(cur.high, p), low: Math.min(cur.low, p), volume: cur.volume + size }
+        : { timestamp: start, open: p, high: p, low: p, close: p, volume: size })
+    }
+    const socket = (url, subs, onData) => {
+      ws = new WebSocket(url)
+      ws.onopen = () => subs.forEach(s => ws.send(JSON.stringify(s)))
+      ws.onmessage = e => onData(JSON.parse(e.data))
+      ws.onclose = () => { if (my === liveGen) { status(false, 'Fermo · riconnessione…'); retryIn(2000) } }
+    }
+    if (source === 'hl') {  // Hyperliquid closes a socket after 60 s without messages: a ping every 30 s, its answer counts as alive
+      socket(SRC.hl.wss, [{ method: 'subscribe', subscription: { type: 'candle', coin: symbol, interval: tf } }], d => {
+        if (d.channel === 'pong') lastOk = Date.now()
+        if (d.channel === 'candle' && d.data.s === symbol && d.data.i === tf && !(cur && d.data.t < cur.timestamp)) {
+          const k = d.data; feed({ timestamp: k.t, open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v })
+        }
+      })
+      poll = setInterval(() => ws?.readyState === 1 && ws.send('{"method":"ping"}'), 30000)
+      return
+    }
+    if (source === 'lighter') {  // trades build the open candle; market stats (several a second) only say the socket is alive
+      let from = Infinity  // trades from then on; older ones are in the bars downloaded
+      symbolsOf(source).then(list => {
+        const id = list.find(s => s.name === symbol)?.id
+        if (my !== liveGen || id == null) return
+        socket(SRC.lighter.wss, [{ type: 'subscribe', channel: 'trade/' + id }, { type: 'subscribe', channel: 'market_stats/' + id }], d => {
+          if (d.channel?.startsWith('market_stats')) lastOk = Date.now()
+          for (const t of d.trades || []) if (t.timestamp >= from) price(+t.price, +t.size, t.timestamp)
+        })
+        // socket open: the open candle once more, with the trades made since the first download
+        // ponytail: a trade between this request and its answer can count twice, a sliver of volume
+        ws.addEventListener('open', () => {
+          from = Date.now()
+          fetchBars(source, symbol, tf, null, 1).then(([b]) => { if (my === liveGen && b && cur && b.timestamp === cur.timestamp) feed(b) }).catch(() => {})
+        })
+      }).catch(e => { if (my === liveGen) error(e) })
       return
     }
     const s = symbol.toLowerCase(), streams = [`${s}@kline_${tf}`]
