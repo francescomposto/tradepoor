@@ -25,8 +25,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent
 WEB = ROOT / "web"
-# as Grafici.exe the code sits in a folder a rebuild wipes: the state lives in %APPDATA%\Grafici instead
-STATE_FILE = (Path(os.environ["APPDATA"]) / "Grafici" if getattr(sys, "frozen", False) else ROOT) / "state.json"
+# as tradepoor.exe the code sits in a folder a rebuild wipes: the state lives in %APPDATA%\tradepoor instead
+STATE_FILE = (Path(os.environ["APPDATA"]) / "tradepoor" if getattr(sys, "frozen", False) else ROOT) / "state.json"
 USE_MT5 = "--no-mt5" not in sys.argv  # --mt5 is still accepted: older shortcuts pass it
 PORT = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 0
 MT5_PATH = r"C:\Program Files\MetaTrader 5\terminal64.exe"  # preferred when several terminals run
@@ -356,7 +356,7 @@ _state_lock = threading.Lock()  # two saves at once would share the .tmp file
 
 def save_state(data, path=STATE_FILE):
     tmp = path.with_suffix(".tmp")
-    path.parent.mkdir(exist_ok=True)  # %APPDATA%\Grafici on the first save of Grafici.exe
+    path.parent.mkdir(exist_ok=True)  # %APPDATA%\tradepoor on the first save of tradepoor.exe
     with _state_lock:
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         backup_daily(path)
@@ -572,7 +572,7 @@ if __name__ == "__main__":
         import webview
         # own taskbar button and icon, not grouped under "Python"
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("tradepoor.grafici")
-        w = webview.create_window("Grafici", start_server(), width=1400, height=860, min_size=(900, 560),
+        w = webview.create_window("tradepoor", start_server(), width=1400, height=860, min_size=(900, 560),
                                   background_color="#0e1014")
         # the page saves 300 ms after a change: a close right after would lose it. This runs on the window's thread
         # (the page, its own process, goes on): tried, without it the last change was lost, with it saved

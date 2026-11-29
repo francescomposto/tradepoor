@@ -16,7 +16,7 @@ Grafici di mercato gratuiti, da guardare e disegnare, per MetaTrader 5. App per 
 **Scarica** (Windows 10 o 11, niente da installare):
 1. Apri [Releases](https://github.com/francescomposto/tradepoor/releases/latest) e scarica `tradepoor-windows.zip`.
 2. Tasto destro sullo zip → "Estrai tutto".
-3. Nella cartella estratta apri `Grafici.exe`. Per un collegamento: tasto destro su `Grafici.exe` → "Mostra altre
+3. Nella cartella estratta apri `tradepoor.exe`. Per un collegamento: tasto destro su `tradepoor.exe` → "Mostra altre
    opzioni" → "Invia a" → "Desktop".
 
 L'app non è ancora firmata, quindi Windows avvisa. Se compare "Windows ha protetto il PC": "Ulteriori informazioni"
