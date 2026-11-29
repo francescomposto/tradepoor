@@ -156,6 +156,9 @@ const decimals = tick => (tick.replace(/0+$/, '').split('.')[1] || '').length
 const tickSize = s => decimals(s.filters.find(f => f.filterType === 'PRICE_FILTER').tickSize)
 
 const lists = {}
+// names go into innerHTML and anyone can list a market on Hyperliquid's own exchanges (HIP-3):
+// a name with markup could run code in the page, which can call /api/order. Real names never have these
+const SAFE_NAME = /^[^<>"'&`]+$/
 function symbolsOf (src) {
   return lists[src] ??= (async () => {
     if (src === 'mt5') return get('/api/symbols?source=mt5')
@@ -173,7 +176,8 @@ function symbolsOf (src) {
       .map(s => ({ name: s.symbol, digits: tickSize(s), tag: KIND[s.underlyingType] || '' }))
     // ponytail: spot list from /ticker/price (160 KB, names only); the full exchangeInfo is several MB
     return (await get(SRC[src].rest + '/ticker/price')).map(s => ({ name: s.symbol }))
-  })().catch(e => { delete lists[src]; throw e })
+  })().then(l => l.filter(s => SAFE_NAME.test(s.name)))
+    .catch(e => { delete lists[src]; throw e })
 }
 async function digitsOf (src, name) {
   if (src === 'binance') return tickSize((await get(`${SRC[src].rest}/exchangeInfo?symbol=${name}`)).symbols[0])

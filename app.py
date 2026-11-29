@@ -577,7 +577,9 @@ if __name__ == "__main__":
         threading.Event().wait()
     else:
         import webview
-        if WINDOWS:  # own taskbar button and icon, not grouped under "Python"
+        # from source: own taskbar button, not grouped under "Python"; the shortcut must carry the same ID
+        # (System.AppUserModel.ID) or the window can't be pinned. The .exe needs no ID: Windows groups by its path
+        if WINDOWS and not getattr(sys, "frozen", False):
             import ctypes
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("tradepoor.grafici")
         w = webview.create_window("tradepoor", start_server(), width=1400, height=860, min_size=(900, 560),

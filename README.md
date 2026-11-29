@@ -1,7 +1,9 @@
 # tradepoor
 
-Grafici di mercato gratuiti, da guardare e disegnare, per MetaTrader 5. App per Windows, senza account e senza chiavi.
-*Free market charts you can draw on, for MetaTrader 5. Windows app, no account, no keys. Interface in Italian.*
+Grafici di mercato gratuiti, da guardare e disegnare, per MetaTrader 5. App per Windows e Mac (sul Mac senza
+MetaTrader 5), senza account e senza chiavi.
+*Free market charts you can draw on, for MetaTrader 5. Windows and Mac app (no MetaTrader 5 on Mac), no account,
+no keys. Interface in Italian.*
 
 ## Cosa fa
 - Pensata per chi fa trading di CFD e future con MetaTrader 5: grafici dal vivo del tuo broker, conto, posizioni e
@@ -24,12 +26,21 @@ L'app non è ancora firmata, quindi Windows avvisa. Se compare "Windows ha prote
 → "Esegui comunque". Se invece Windows la blocca senza scelta, sul PC è acceso il "Controllo intelligente delle app":
 in quel caso aspetta la versione firmata (in arrivo) o usa l'app dal codice, qui sotto.
 
-**Dal codice** (Windows, Python 3.12):
+Per fissarla sulla barra delle applicazioni: menu Start → tasto destro su "tradepoor" → "Aggiungi alla barra delle
+applicazioni".
+
+**Mac** (chip Apple M1 o successivi): scarica `tradepoor-mac.zip`, aprilo e trascina `tradepoor` in Applicazioni.
+L'app non è firmata da Apple: al primo avvio il Mac la blocca. Vai in Impostazioni di Sistema → Privacy e sicurezza
+→ "Apri comunque", poi conferma. Sul Mac non c'è MetaTrader 5 (il pacchetto esiste solo per Windows): restano
+Binance, Hyperliquid e Lighter. Le tue schede restano in `~/Library/Application Support/tradepoor`.
+
+**Dal codice** (Windows o Mac, Python 3.12):
 ```
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
 .venv\Scripts\python app.py
 ```
+Sul Mac: `.venv/bin/pip` e `.venv/bin/python` al posto di `.venv\Scripts\...`.
 - MetaTrader 5 si collega da solo al terminale già aperto (qualunque broker); l'app non lo apre mai.
   Al primo avvio si apre sui suoi simboli. `--no-mt5`: non toccare MetaTrader 5.
 - `--server`: solo il server locale, poi apri l'indirizzo stampato nel browser.
@@ -41,7 +52,7 @@ Con MetaTrader 5 gli ordini partono solo su un **conto demo** e chiedono conferm
 È uno strumento per guardare i grafici, non un consiglio di investimento. Nessuna garanzia: usalo a tuo rischio.
 
 ## Come è costruita
-`tradepoor.exe`, lo zip e `tradepoor-setup.exe` sono costruiti da GitHub Actions a partire da questo codice
+`tradepoor.exe`, gli zip per Windows e Mac e `tradepoor-setup.exe` sono costruiti da GitHub Actions a partire da questo codice
 ([build.yml](.github/workflows/build.yml)), mai sul PC di qualcuno.
 
 ## Code signing policy
@@ -61,7 +72,8 @@ user or the person installing or operating it. In detail:
 - Hyperliquid and Lighter: market prices are downloaded from their public servers (no account, no key) when one of
   their symbols is open, in the watchlist or in the symbol search.
 - TradingView: a shared chart link is read only when you paste it. [TradingView privacy policy](https://www.tradingview.com/privacy-policy/).
-- No analytics, no account, no telemetry. Settings and drawings stay in `%APPDATA%\tradepoor` on your PC.
+- No analytics, no account, no telemetry. Settings and drawings stay on your computer: `%APPDATA%\tradepoor` on
+  Windows, `~/Library/Application Support/tradepoor` on Mac.
 
 ## Licenza
 MIT, vedi [LICENSE](LICENSE).
