@@ -325,9 +325,12 @@ def tv_drawings(html):
     layout = json.loads(json.JSONDecoder().raw_decode(html, m.end())[0])
     # only the price pane of the first chart, and its symbol: a layout of several charts, or drawings kept for other
     # symbols, would all land on ours
-    panes = [p for p in (layout.get("charts") or [{}])[0].get("panes", [])
+    chart = (layout.get("charts") or [{}])[0]
+    panes = [p for p in chart.get("panes", [])
              if any(s.get("type") == "MainSeries" for s in p.get("sources", []))]
-    main = next((s.get("state", {}).get("symbol") for p in panes for s in p["sources"] if s.get("type") == "MainSeries"), None)
+    series = next((s for p in panes for s in p["sources"] if s.get("type") == "MainSeries"), {})
+    main = series.get("state", {}).get("symbol")
+    scale = (series.get("formattingDeps") or {}).get("pricescale")  # 1000: 3 decimals (OANDA gold)
     tools = [s for p in panes for s in p.get("sources", [])
              if str(s.get("type", "")).startswith("LineTool") and s.get("points")
              and s.get("state", {}).get("symbol") in (None, main)]
@@ -344,7 +347,11 @@ def tv_drawings(html):
             "points": [{"time": utc(p, ix), "price": p["price"]}
                        for p, ix in zip(t["points"], (t.get("indexes") or []) + [None] * len(t["points"]))]}
            for t in tools]
-    return {"symbol": main, "drawings": out}
+    candle = series.get("state", {}).get("candleStyle") or {}
+    look = {"bg": ((chart.get("chartProperties") or {}).get("paneProperties") or {}).get("background"),
+            "up": candle.get("upColor"), "down": candle.get("downColor")}  # their chart's colours, so ours can match
+    return {"symbol": main, "decimals": len(str(scale)) - 1 if isinstance(scale, int) and str(scale).rstrip("0") == "1" else None,
+            "drawings": out, "look": look}
 
 
 # --- Saved drawings and indicators ---------------------------------------------
@@ -538,11 +545,15 @@ def check():
             "points": [{"time_t": 1000, "offset": 0, "price": 1.5}, {"time_t": 9000, "offset": -3, "price": 2}],
             "indexes": [{"time": 4600}, {"time": 5000}]}  # zone +3600: the second point is at 5000 - 3600
     other = {**line, "state": {"symbol": "OANDA:EURUSD"}}  # another symbol's, another pane's, another chart's: left out
-    main = {"type": "MainSeries", "state": {"symbol": "OANDA:XAUUSD"}}
-    charts = [{"panes": [{"sources": [main, line, other]}, {"sources": [line]}]}, {"panes": [{"sources": [main, line]}]}]
+    main = {"type": "MainSeries", "state": {"symbol": "OANDA:XAUUSD", "candleStyle": {"upColor": "#0006ff", "downColor": "#f23645"}},
+            "formattingDeps": {"pricescale": 1000}}
+    charts = [{"panes": [{"sources": [main, line, other]}, {"sources": [line]}],
+               "chartProperties": {"paneProperties": {"background": "rgba(219, 219, 219, 1)"}}}, {"panes": [{"sources": [main, line]}]}]
     page = json.dumps({"x": {"content": json.dumps({"charts": charts})}})
     got = tv_drawings("<script>" + page + "</script>")
     assert got["symbol"] == "OANDA:XAUUSD" and len(got["drawings"]) == 1, "tv: drawings not found"
+    assert got["decimals"] == 3, f"tv: decimals {got['decimals']} from pricescale 1000"
+    assert got["look"] == {"bg": "rgba(219, 219, 219, 1)", "up": "#0006ff", "down": "#f23645"}, f"tv: look {got['look']}"
     d = got["drawings"][0]
     assert d["type"] == "TrendLine" and d["state"]["text"] == "è \"x\"", "tv: type or text wrong"
     assert d["points"] == [{"time": 1000, "price": 1.5}, {"time": 1400, "price": 2}], f"tv: points {d['points']}"

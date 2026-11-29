@@ -14,7 +14,7 @@
 const OV = {}  // theme colours, filled by theme() in index.html
 const ALERT_TOOLS = ['horizontalStraightLine', 'horizontalRayLine', 'horizontalSegment', 'priceLine', 'segment', 'rayLine', 'straightLine']  // lines that can carry a price alert
 const FILL_TOOLS = ['rect', 'rectRight', 'circle', 'ellipse', 'triangle', 'parallelogram', 'gannBox', 'regressionChannel', 'flatChannel', 'xabcd']  // their area takes the fill chosen in the look bar
-const NEEDS_TEXT =['simpleAnnotation', 'simpleTag', 'textBox', 'callout', 'textLine']  // tools that are text: typed right after the click, no note on top
+const NEEDS_TEXT =['simpleAnnotation', 'simpleTag', 'textBox', 'freeText', 'callout', 'textLine']  // tools that are text: typed right after the click, no note on top
 // Decimals to show: the symbol's, or more (up to 6) when a typed price has them; a dragged price keeps the symbol's
 const exactDigits = (v, d) => { for (let n = d; n <= 6; n++) if (Math.abs(v - +v.toFixed(n)) < 1e-9) return n; return d }
 // Rectangle: corners 0 and 1, then four handles in the middle of the sides that stretch one side only
@@ -414,6 +414,9 @@ const boxed = color => ({ color: OV.fg, backgroundColor: OV.card, borderColor: c
 // Text in a box, its top left corner at the point
 reg({ name: 'textBox', totalStep: 2, createPointFigures: ({ coordinates: c, overlay: o }) =>
   [{ type: 'text', attrs: { x: c[0].x, y: c[0].y, text: words(o), align: 'left', baseline: 'top' }, styles: boxed(ink(o)) }] })
+// Free text: just the words, no box, its top left corner at the point
+reg({ name: 'freeText', totalStep: 2, createPointFigures: ({ coordinates: c, overlay: o }) =>
+  [{ type: 'text', attrs: { x: c[0].x, y: c[0].y, text: words(o), align: 'left', baseline: 'top' }, styles: { ...plain, color: ink(o), size: 12, weight: 600 } }] })
 // Callout: first click on what it points at, second click where the box goes
 reg({ name: 'callout', totalStep: 3, createPointFigures: ({ coordinates: c, overlay: o }) => {
   const [p, q = p] = c, color = ink(o)
@@ -440,6 +443,8 @@ reg({ name: 'priceNote', totalStep: 2, createPointFigures: ({ chart, coordinates
 
 // Every drawing, ours and the library's, wrapped once: a note (extendData.note) above the middle of its first two
 // points, and on horizontal lines a label "avviso" at their right end while extendData.alert is on.
+// From a TradingView copy: extendData.mid (a colour) draws a zone's middle line, extendData.axis keeps the price on
+// the price scale.
 // The template is read back from an instance: the library copies the template's fields onto each overlay
 for (const name of klinecharts.getSupportedOverlays().filter(n => !NEEDS_TEXT.includes(n))) {
   const base = new (klinecharts.getOverlayClass(name))()
@@ -447,6 +452,14 @@ for (const name of klinecharts.getSupportedOverlays().filter(n => !NEEDS_TEXT.in
   klinecharts.registerOverlay({ ...tpl, name, createPointFigures: a => {
     const figs = [base.createPointFigures?.(a) ?? []].flat(), c = a.coordinates, e = a.overlay.extendData
     if (!c.length) return figs
+    if (e?.axis)  // at the right edge like the other labels (OV.pad: room for the price scale while it shows)
+      figs.push({ type: 'text', ignoreEvent: true, attrs: { x: a.bounding.width - (OV.pad || 0) - 2, y: c[0].y, align: 'right', baseline: 'middle',
+        text: price(a.chart, a.overlay.points[0].value) }, styles: { ...boxed(a.overlay.styles?.line?.color || OV.accent), borderRadius: 2, paddingLeft: 4, paddingRight: 4, paddingTop: 2, paddingBottom: 2 } })
+    const zone = e?.mid && figs.find(f => f.type === 'polygon')?.attrs.coordinates
+    if (zone) {
+      const xs = zone.map(p => p.x), y = (Math.min(...zone.map(p => p.y)) + Math.max(...zone.map(p => p.y))) / 2
+      figs.push({ type: 'line', ignoreEvent: true, attrs: { coordinates: [{ x: Math.min(...xs), y }, { x: Math.max(...xs), y }] }, styles: { color: e.mid } })
+    }
     if (e?.alert && ALERT_TOOLS.includes(name)) {
       // at the right end of the line as drawn (trend lines: its height there)
       const [p, q = p] = figs.filter(f => f.type === 'line').flatMap(f => [f.attrs].flat())[0]?.coordinates.toSorted((m, n) => n.x - m.x) ?? [c[0]]

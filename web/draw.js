@@ -404,20 +404,25 @@ const rgbOf = c => {
   const m = /rgba?\(([^)]+)\)/.exec(c || ''), h = /^#([0-9a-f]{6})$/i.exec(c || '')
   if (!m && !h) return ['#a2aab6', 1]
   const [r, g, b, a = 1] = m ? m[1].split(',').map(Number) : [0, 2, 4].map(i => parseInt(h[1].slice(i, i + 2), 16))
-  // ponytail: black or white lines (their light or dark theme) would vanish on one of ours: they become our grey
-  const flat = [r, g, b].every(v => v < 40) || [r, g, b].every(v => v > 215)
-  return [flat ? '#a2aab6' : '#' + [r, g, b].map(v => Math.round(v).toString(16).padStart(2, '0')).join(''), a]
+  return ['#' + [r, g, b].map(v => Math.round(v).toString(16).padStart(2, '0')).join(''), a]  // their colours as they are: copyTv takes their theme too
 }
-// at most our "Medio" (0x55): their fills are often 70% and would hide the candles
-const alphaHex = a => Math.round(Math.min(Math.max(a, 0), 0x55 / 255) * 255).toString(16).padStart(2, '0')
+const alphaHex = a => Math.round(Math.min(Math.max(a, 0), 1) * 255).toString(16).padStart(2, '0')
+// Their chart's background picks our theme (black lines stay visible), their candle colours become ours
+function lookTv ({ bg, up, down } = {}) {
+  const w = SIDE ? parent : window  // theme and candle colours belong to the first chart
+  if (bg) { const [r, g, b] = rgbOf(bg)[0].slice(1).match(/../g).map(x => parseInt(x, 16)); w.state.theme = r * .299 + g * .587 + b * .114 > 128 ? 'light' : 'dark' }
+  if (up && down) w.state.look = { ...w.state.look, up: rgbOf(up)[0], down: rgbOf(down)[0] }
+  w.theme(); redraw('FVG'); w.save()
+}
 // ponytail: brokers on EU summer time (this one: its week opens at 01:00 all year); one on New York time would be
 // an hour off for the 3 weeks a year the two differ. 1 from the last Sunday of March to that of October, 01:00 UTC
 const euSummer = ms => {
   const y = new Date(ms).getUTCFullYear(), last = m => { const d = Date.UTC(y, m, 0, 1); return d - new Date(d).getUTCDay() * 864e5 }
   return ms >= last(3) && ms < last(10) ? 1 : 0
 }
-function fromTv ({ type, state: s, points }, bar, off) {
-  const pts = points.map(p => ({ timestamp: p.time * 1000 + off(p.time * 1000), value: p.price }))
+// `dec`: decimals of TradingView's symbol (OANDA gold 3): their hand-placed prices have 13, shown rounded to these
+function fromTv ({ type, state: s, points }, bar, off, dec) {
+  const pts = points.map(p => ({ timestamp: p.time * 1000 + off(p.time * 1000), value: dec == null ? p.price : +p.price.toFixed(dec) }))
   const look = { color: rgbOf(s.linecolor || s.lineColor || s.color)[0], size: Math.min(s.linewidth || s.lineWidth || 1, 4),
     dash: { 1: 'dot', 2: 'dash' }[s.linestyle ?? s.lineStyle] || 'solid' }
   const text = (s.text || '').trim()
@@ -426,11 +431,15 @@ function fromTv ({ type, state: s, points }, bar, off) {
   switch (type) {
     case 'TrendLine': { const l = s.extendLeft, r = s.extendRight
       return two && make(l && r ? 'straightLine' : l || r ? 'rayLine' : 'segment', l && !r ? pts.slice(0, 2).reverse() : pts.slice(0, 2)) }
-    case 'HorzRay': return make('horizontalRayLine', [pts[0], { ...pts[0], timestamp: pts[0].timestamp + bar }])
+    case 'HorzRay': return make('horizontalRayLine', [pts[0], { ...pts[0], timestamp: pts[0].timestamp + bar }], {}, { ...(text && { note: text }), ...(s.showPrice && { axis: true }) })
     case 'HorzLine': return make('horizontalStraightLine', [pts[0]])
     case 'Rectangle': { const [color, a] = rgbOf(s.backgroundColor)  // the fill is what one sees: its colour for the whole shape
-      return two && make(s.extendRight ? 'rectRight' : 'rect', pts.slice(0, 2), { color, fill: s.fillBackground === false ? '00' : alphaHex(a) }) }
-    case 'Text': return !!text && make('textBox', [pts[0]], {}, text)
+      if (!two) return false
+      const o = make(s.extendRight ? 'rectRight' : 'rect', pts.slice(0, 2), { color, fill: s.fillBackground === false ? '00' : alphaHex(a) },
+        { ...(text && { note: text }), ...(s.middleLine?.showLine && { mid: rgbOf(s.middleLine.lineColor)[0] }) })
+      o.styles.polygon.borderColor = rgbOf(s.color)[0]  // their border has its own colour
+      return o }
+    case 'Text': return !!text && make(s.drawBorder || s.fillBackground ? 'textBox' : 'freeText', [pts[0]], {}, text)
     case 'Brush': return two && make('brush')
     case 'Highlighter': return two && make('highlighter')
     case 'Path': return two && make('polyline')
@@ -474,7 +483,7 @@ async function snapTv (drawings, at) {
 async function copyTv (url) {
   say('Leggo il grafico da TradingView…', 'tv')
   try {
-    const { symbol, drawings } = await get('/api/tv?url=' + encodeURIComponent(url)), into = dk()
+    const { symbol, drawings, decimals, look } = await get('/api/tv?url=' + encodeURIComponent(url)), into = dk()
     // MT5 candles are on the broker clock; its offset was read now, a drawing on the other side of a summer time change
     // is an hour away from it
     const now = state.last.source === 'mt5' ? state.mt5Offset ?? 0 : 0
@@ -483,11 +492,11 @@ async function copyTv (url) {
     let snapped = 0, snapErr = ''
     try { snapped = await snapTv(drawings, p => p.time * 1000 + off(p.time * 1000)) } catch (e) { snapErr = ' · aggancio alle candele non riuscito: ' + e.message }
     if (dk() !== into) return say('Copia annullata: il grafico è cambiato nel frattempo.', 'tv', ['OK', () => {}])
-    const made = drawings.map(d => [d.type, fromTv(d, MS[state.last.tf], off)]), ok = made.filter(m => m[1]).map(m => m[1])
+    const made = drawings.map(d => [d.type, fromTv(d, MS[state.last.tf], off, decimals)]), ok = made.filter(m => m[1]).map(m => m[1])
     const miss = Object.entries(made.filter(m => m[1] === null).reduce((n, [t]) => ({ ...n, [t]: (n[t] || 0) + 1 }), {})).map(([t, n]) => `${n} ${t}`)
     if (!ok.length) return say(`Nessun disegno da copiare in questo link${miss.length ? ' (saltati: ' + miss.join(', ') + ')' : ''}.`, 'tv')
-    showDrawings(true); setTool('cursor'); ok.forEach(addSaved); persistSoon()
-    say(`Copiati ${ok.length} disegni di ${symbol || 'TradingView'} su ${state.last.symbol}` + (miss.length ? ` · saltati: ${miss.join(', ')}` : '') +
+    lookTv(look); showDrawings(true); setTool('cursor'); ok.forEach(addSaved); persistSoon()
+    say(`Copiati ${ok.length} disegni di ${symbol || 'TradingView'} su ${state.last.symbol}, con tema e colori delle candele di TradingView` + (miss.length ? ` · saltati: ${miss.join(', ')}` : '') +
       ` · ${snapped} punti agganciati alle candele, gli altri hanno i prezzi di TradingView${snapErr} · Ctrl Z annulla`, 'tv', ['OK', () => {}])
   } catch (e) { say('TradingView: ' + e.message, 'tv', ['OK', () => {}]) }
 }
