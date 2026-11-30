@@ -408,10 +408,13 @@ const rgbOf = c => {
 }
 const alphaHex = a => Math.round(Math.min(Math.max(a, 0), 1) * 255).toString(16).padStart(2, '0')
 // Their chart's background picks our theme (black lines stay visible), their candle colours become ours
-function lookTv ({ bg, up, down } = {}) {
+function lookTv ({ bg, up, down, upBorder, downBorder, upWick, downWick, prev } = {}) {
   const w = SIDE ? parent : window  // theme and candle colours belong to the first chart
   if (bg) { const [r, g, b] = rgbOf(bg)[0].slice(1).match(/../g).map(x => parseInt(x, 16)); w.state.theme = r * .299 + g * .587 + b * .114 > 128 ? 'light' : 'dark' }
-  if (up && down) w.state.look = { ...w.state.look, up: rgbOf(up)[0], down: rgbOf(down)[0] }
+  // borders and wicks: theirs; none = the body colour (TradingView draws none then), so it follows a later body change
+  const c = x => x ? rgbOf(x)[0] : undefined
+  if (up && down) w.state.look = { up: c(up), down: c(down), upBorder: c(upBorder), downBorder: c(downBorder),
+    upWick: c(upWick), downWick: c(downWick), ...(prev && { prev: true }) }
   w.theme(); redraw('FVG'); w.save()
 }
 // ponytail: brokers on EU summer time (this one: its week opens at 01:00 all year); one on New York time would be
@@ -421,12 +424,12 @@ const euSummer = ms => {
   return ms >= last(3) && ms < last(10) ? 1 : 0
 }
 // `dec`: decimals of TradingView's symbol (OANDA gold 3): their hand-placed prices have 13, shown rounded to these
-function fromTv ({ type, state: s, points }, bar, off, dec) {
+function fromTv ({ type, state: s, points, below, zorder }, bar, off, dec) {
   const pts = points.map(p => ({ timestamp: p.time * 1000 + off(p.time * 1000), value: dec == null ? p.price : +p.price.toFixed(dec) }))
   const look = { color: rgbOf(s.linecolor || s.lineColor || s.color)[0], size: Math.min(s.linewidth || s.lineWidth || 1, 4),
     dash: { 1: 'dot', 2: 'dash' }[s.linestyle ?? s.lineStyle] || 'solid' }
   const text = (s.text || '').trim()
-  const make = (name, p = pts, extra = {}, extendData = text ? { note: text } : undefined) => ({ name, points: p, extendData, styles: drawStyles({ ...look, ...extra }), ...(s.frozen && { lock: true }) })
+  const make = (name, p = pts, extra = {}, extendData = text ? { note: text } : undefined) => ({ name, points: p, extendData, styles: drawStyles({ ...look, ...extra }), ...(s.frozen && { lock: true }), ...(below && { under: Math.min(zorder || -1, -1) }) })
   const two = pts.length >= 2
   switch (type) {
     case 'TrendLine': { const l = s.extendLeft, r = s.extendRight

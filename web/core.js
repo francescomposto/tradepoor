@@ -260,6 +260,59 @@ klinecharts.registerLocale('it-IT', { time: 'Ora: ', open: 'Apert.: ', high: 'Ma
   change: 'Var.: ', turnover: 'Contr.: ', second: 's', minute: 'm', hour: 'h', day: 'g', week: 'sett.', month: 'mese', year: 'anno' })
 // The price scale is drawn inside the chart, over its right edge: no column apart (see "Price scale" below)
 const chart = klinecharts.init('chart', { locale: 'it-IT', layout: { yAxis: { inside: true } } })
+// Drawings with zLevel < 0 (copied from TradingView, where they sit under the candles) go under the candles and the
+// indicators, as there. The library paints the price pane on two canvases: grid, candles and indicators on the main one,
+// every drawing on a layer above it. While some drawing goes under, the main canvas keeps only the grid; candles and
+// indicators are painted once on a sheet apart (`sheet`), which the drawing layer lays between the two groups.
+// Painted once: anything see-through (volume profile, bands) would come out darker if painted twice.
+// ponytail: the library's private parts (v10.1.1); if an update renames them, all drawings are simply on top again
+// Their order among themselves is TradingView's (zLevel = their zorder), so a label stays over its zone
+const zOf = o => o.zLevel === Number.MAX_SAFE_INTEGER ? o.getPrevZLevel?.() : o.zLevel  // hovered: its zLevel is lifted for a while
+const under = o => zOf(o) < 0
+{
+  const w = chart.getDrawPaneById?.('candle_pane')?.getMainWidget?.(), v = w?._overlayView
+  if (v?._drawOverlay && w._indicatorView && w._gridView && w._mainCanvas?._scheduleDraw && w._overlayCanvas?._scheduleDraw) {
+    let sheet = null  // null: candles and indicators are on the main canvas
+    const main = w.updateMain
+    w.updateMain = function (ctx) {
+      if (!v.getCompleteOverlays().some(o => o.visible && under(o))) { sheet = null; return main.call(this, ctx) }
+      sheet ??= document.createElement('canvas')
+      Object.assign(sheet, { width: ctx.canvas.width, height: ctx.canvas.height })  // also clears it
+      const s = sheet.getContext('2d'); s.setTransform(ctx.getTransform())
+      this.updateMainContent(s); this._indicatorView.draw(s)  // as main() does, in its order
+      this._gridView.draw(ctx)
+      this._overlayCanvas._scheduleDraw()
+    }
+    v.drawImp = function (ctx) {
+      const all = this.getCompleteOverlays().filter(o => o.visible), low = all.filter(under)
+      if (!!low.length !== !!sheet) w._mainCanvas._scheduleDraw()  // drawings went under or came back: main follows
+      low.forEach(o => this._drawOverlay(ctx, o))
+      if (low.length && sheet) { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(sheet, 0, 0); ctx.restore() }
+      all.filter(o => !under(o)).forEach(o => this._drawOverlay(ctx, o))
+      const p = this.getProgressOverlay(); if (p?.visible) this._drawOverlay(ctx, p)
+    }
+  }
+}
+
+// Legends top left: a faint background behind each item, so they read over a filled zone (the library has no option).
+// Same layout as the library's drawStandardTooltipLegends (v10.1.1): wraps at maxX, rows of rowH
+{
+  let p = chart.getDrawPaneById?.('candle_pane')?.getMainWidget?.()?._tooltipView
+  while (p && !Object.hasOwn(p, 'drawStandardTooltipLegends')) p = Object.getPrototypeOf(p)
+  const legends = p?.drawStandardTooltipLegends
+  if (legends) p.drawStandardTooltipLegends = function (ctx, items, at, left, rowH, maxX, st) {
+    const { marginLeft: ml, marginTop: mt, marginRight: mr, marginBottom: mb, size } = st, c = { ...at }
+    ctx.save(); ctx.fillStyle = OV.bg + 'cc'; ctx.font = `${st.weight} ${size}px ${st.family}`
+    for (const { title, value } of items) {
+      const w = ctx.measureText(title.text).width + ctx.measureText(value.text).width
+      if (c.x + ml + w + mr > maxX) { c.x = left; c.y += rowH; rowH = mt + size + mb } else rowH = Math.max(rowH, mt + size + mb)
+      if (w) { ctx.beginPath(); ctx.roundRect(c.x + ml - 3, c.y + mt - 2, w + 6, size + 4, 3); ctx.fill() }
+      c.x += ml + w + mr
+    }
+    ctx.restore()
+    return legends.apply(this, arguments)
+  }
+}
 
 // The library defaults to Helvetica Neue, missing on Windows: set our font on every text style
 const MONO = 'Azeret Mono, Consolas, monospace'
@@ -274,7 +327,7 @@ function theme () {
   document.documentElement.dataset.theme = state.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
   const v = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim()
   const [fg, mfg, border, accent, card] = ['--foreground', '--muted-foreground', '--border', '--primary', '--card'].map(v)
-  const up = state.look.up || v('--up'), down = state.look.down || v('--down')
+  const L = state.look, up = L.up || v('--up'), down = L.down || v('--down')
   const text = { color: mfg, size: 11 }
   const shape = { color: accent + '22', borderColor: accent }
   Object.assign(OV, { fg, mfg, bg: v('--background'), card, up, down, accent })  // colours for the tools in overlays.js
@@ -282,7 +335,10 @@ function theme () {
   chart.setStyles({
     grid: { horizontal: grid, vertical: grid },
     candle: {
-      bar: { upColor: up, downColor: down, noChangeColor: mfg, upBorderColor: up, downBorderColor: down, noChangeBorderColor: mfg, upWickColor: up, downWickColor: down, noChangeWickColor: mfg },
+      // borders, wicks and the up/down rule: from a TradingView copy (lookTv), else the body colours and the open
+      bar: { compareRule: L.prev ? 'previous_close' : 'current_open', upColor: up, downColor: down, noChangeColor: mfg,
+        upBorderColor: L.upBorder || up, downBorderColor: L.downBorder || down, noChangeBorderColor: mfg,
+        upWickColor: L.upWick || up, downWickColor: L.downWick || down, noChangeWickColor: mfg },
       area: { lineColor: accent, backgroundColor: [{ offset: 0, color: accent + '33' }, { offset: 1, color: accent + '00' }] },
       priceMark: { high: { color: mfg }, low: { color: mfg }, last: { upColor: up, downColor: down, noChangeColor: mfg, text: { color: v('--primary-foreground') } } },  // dark text on the dark theme's bright label
       // legends start below the top island and to the right of the drawing dock
@@ -303,6 +359,9 @@ function theme () {
       rect: shape, polygon: shape, circle: shape, arc: { color: accent }, text: { color: fg, backgroundColor: card, borderColor: border },
     },
   })
+  // indicators take the new default colours (candle colours, light-theme lines: controls.js), unless the user picked theirs.
+  // None exist yet on the first call, so the names from controls.js are only reached later
+  for (const i of chart.getIndicators()) if (SETTINGS[i.name] && !SETTINGS[i.name].own && !state.indSet?.[i.name]?.colors) chart.overrideIndicator({ name: i.name, styles: indOptions(i.name).styles })
   if (!SIDE) other()?.theme?.()
   titleBar()
 }
@@ -514,10 +573,12 @@ const tfOf = {}
 const onTf = t => { if (!t) return true; const [m, k] = t.split(':'), cur = state.last.tf; return m === 'eq' ? k === cur : MS[cur] <= MS[k] }
 // copies, not the library's live objects: an edit changes them in place and would also change the saved version
 const asSaved = o => ({ name: o.name, points: o.points.map(p => ({ timestamp: p.timestamp, value: p.value })), extendData: structuredClone(o.extendData),
-  ...(o.styles?.line && { styles: structuredClone(o.styles) }), ...(o.lock && { lock: true }), ...(tfOf[o.id] && { tf: tfOf[o.id] }) })
-// Creates a saved drawing on the chart, hidden on the timeframes it is not for
-function addSaved ({ tf, ...d }) {
-  const id = chart.createOverlay({ ...d, mode: mode(), visible: !state.hideDrawings && onTf(tf), ...handlers })
+  ...(o.styles?.line && { styles: structuredClone(o.styles) }), ...(o.lock && { lock: true }), ...(tfOf[o.id] && { tf: tfOf[o.id] }),
+  ...(under(o) && { under: zOf(o) }) })
+// Creates a saved drawing on the chart, hidden on the timeframes it is not for; `under`: below the candles, its layer
+// (true: saved before layers were kept)
+function addSaved ({ tf, under: low, ...d }) {
+  const id = chart.createOverlay({ ...d, ...(low && { zLevel: low === true ? -1 : low }), mode: mode(), visible: !state.hideDrawings && onTf(tf), ...handlers })
   if (tf) tfOf[id] = tf
 }
 // One save after the current events: removing 300 drawings (restore, clear) fires 300 onRemoved, one save each was N²

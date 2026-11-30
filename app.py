@@ -343,13 +343,22 @@ def tv_drawings(html):
         if not known:
             return ix["time"]
         return ix["time"] - min(known, key=lambda kv: abs(kv[0] - ix["time"]))[1]
-    out = [{"type": t["type"][8:], "state": t.get("state", {}),
+    # zorder: their layer, from the bottom; under the MainSeries' = under the candles there, so under ours too ("below")
+    # and in the same order among themselves (a label over its zone)
+    out = [{"type": t["type"][8:], "state": t.get("state", {}), "zorder": t.get("zorder"),
+            "below": (t.get("zorder") or 0) < (series.get("zorder") or 0),
             "points": [{"time": utc(p, ix), "price": p["price"]}
                        for p, ix in zip(t["points"], (t.get("indexes") or []) + [None] * len(t["points"]))]}
            for t in tools]
     candle = series.get("state", {}).get("candleStyle") or {}
+    # their chart's colours, so ours can match: bodies, and borders and wicks (black ones keep red candles visible on a
+    # red zone), off = their body colour; prev: up/down against the previous close, not the open
+    edge = lambda k, on: candle.get(k) if candle.get(on, True) else None
     look = {"bg": ((chart.get("chartProperties") or {}).get("paneProperties") or {}).get("background"),
-            "up": candle.get("upColor"), "down": candle.get("downColor")}  # their chart's colours, so ours can match
+            "up": candle.get("upColor"), "down": candle.get("downColor"),
+            "upBorder": edge("borderUpColor", "drawBorder"), "downBorder": edge("borderDownColor", "drawBorder"),
+            "upWick": edge("wickUpColor", "drawWick"), "downWick": edge("wickDownColor", "drawWick"),
+            "prev": bool(candle.get("barColorsOnPrevClose"))}
     return {"symbol": main, "decimals": len(str(scale)) - 1 if isinstance(scale, int) and str(scale).rstrip("0") == "1" else None,
             "drawings": out, "look": look}
 
@@ -541,11 +550,13 @@ def check():
                 "https://u@it.tradingview.com/chart/x/", "file:///etc/passwd"):
         assert not _tv_ok(bad), f"tv: {bad} accepted"
     assert _tv_ok("https://it.tradingview.com/chart/XAUUSD/abc123/")
-    line = {"type": "LineToolTrendLine", "state": {"symbol": "OANDA:XAUUSD", "text": "è \"x\""},
+    line = {"type": "LineToolTrendLine", "zorder": -40, "state": {"symbol": "OANDA:XAUUSD", "text": "è \"x\""},
             "points": [{"time_t": 1000, "offset": 0, "price": 1.5}, {"time_t": 9000, "offset": -3, "price": 2}],
             "indexes": [{"time": 4600}, {"time": 5000}]}  # zone +3600: the second point is at 5000 - 3600
     other = {**line, "state": {"symbol": "OANDA:EURUSD"}}  # another symbol's, another pane's, another chart's: left out
-    main = {"type": "MainSeries", "state": {"symbol": "OANDA:XAUUSD", "candleStyle": {"upColor": "#0006ff", "downColor": "#f23645"}},
+    main = {"type": "MainSeries", "state": {"symbol": "OANDA:XAUUSD", "candleStyle": {
+        "upColor": "#0006ff", "downColor": "#f23645", "borderUpColor": "#000000", "borderDownColor": "#000000", "drawWick": False,
+        "wickUpColor": "#000000", "barColorsOnPrevClose": True}},
             "formattingDeps": {"pricescale": 1000}}
     charts = [{"panes": [{"sources": [main, line, other]}, {"sources": [line]}],
                "chartProperties": {"paneProperties": {"background": "rgba(219, 219, 219, 1)"}}}, {"panes": [{"sources": [main, line]}]}]
@@ -553,9 +564,11 @@ def check():
     got = tv_drawings("<script>" + page + "</script>")
     assert got["symbol"] == "OANDA:XAUUSD" and len(got["drawings"]) == 1, "tv: drawings not found"
     assert got["decimals"] == 3, f"tv: decimals {got['decimals']} from pricescale 1000"
-    assert got["look"] == {"bg": "rgba(219, 219, 219, 1)", "up": "#0006ff", "down": "#f23645"}, f"tv: look {got['look']}"
+    assert got["look"] == {"bg": "rgba(219, 219, 219, 1)", "up": "#0006ff", "down": "#f23645", "upBorder": "#000000",
+                           "downBorder": "#000000", "upWick": None, "downWick": None, "prev": True}, f"tv: look {got['look']}"
     d = got["drawings"][0]
     assert d["type"] == "TrendLine" and d["state"]["text"] == "è \"x\"", "tv: type or text wrong"
+    assert d["below"] is True and d["zorder"] == -40, "tv: a drawing under the candles there is not under them here"
     assert d["points"] == [{"time": 1000, "price": 1.5}, {"time": 1400, "price": 2}], f"tv: points {d['points']}"
     print("ok tv link: only tradingview.com/chart, drawings and times read")
 

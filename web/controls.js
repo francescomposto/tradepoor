@@ -94,7 +94,7 @@ const SETTINGS = {
   KC: { fields: ['Media', 'ATR', 'Moltiplicatore'], def: [20, 10, 2], ints: [0, 1], lines: ['Sopra', 'Media', 'Sotto'] },
   DC: { fields: ['Periodo'], def: [20], lines: ['Sopra', 'Media', 'Sotto'], int: true },
   ICHI: { fields: ['Tenkan', 'Kijun', 'Span B'], def: [9, 26, 52], lines: ['Tenkan', 'Kijun', 'Chikou', 'Span A', 'Span B'], int: true,
-    colors: () => [...LINE_COLORS.slice(0, 3), OV.up, OV.down] },
+    colors: () => [...lineColors().slice(0, 3), OV.up, OV.down] },
   // flags: values 1/0 shown as switches
   STR: { fields: ['Swing', 'Interna'], def: [50, 5, 1, 0], flags: [[2, 'Struttura interna'], [3, 'Rottura con lo stoppino']],
     lines: ['Rialzo', 'Ribasso'], colors: () => [OV.up, OV.down], int: true },
@@ -118,13 +118,15 @@ const SETTINGS = {
 }
 const whole = (s, i) => !!(s.list || s.int || s.ints?.includes(i))  // periods and counts: a decimal one breaks the calculation
 const MAX_LINES = 5
-const LINE_COLORS = chart.getStyles().indicator.lines.map(l => l.color)  // the library's defaults
+// the library's default line colours; on the light theme its orange and cyan go darker (contrast 1.7 → 3.6 and 4.2)
+const LIB_COLORS = chart.getStyles().indicator.lines.map(l => l.color), LIGHT_LINES = { '#FF9600': '#b86200', '#01C5C4': '#00788f' }
+const lineColors = () => document.documentElement.dataset.theme === 'light' ? LIB_COLORS.map(c => LIGHT_LINES[c.toUpperCase()] || c) : LIB_COLORS
 const gear = '<path d="M4 7h9M17 7h1M4 15h1M9 15h9"/><circle cx="15" cy="7" r="2"/><circle cx="7" cy="15" r="2"/>'
 let indEdit = null  // indicator whose settings are open in the menu
 function indConf (name) {
   const s = SETTINGS[name], c = state.indSet?.[name] || {}, params = c.params || s.def
   const n = s.list ? params.length : (s.lines || []).length
-  return { params, colors: c.colors || s.colors?.() || LINE_COLORS.slice(0, n), width: c.width || 1 }
+  return { params, colors: c.colors || s.colors?.() || lineColors().slice(0, n), width: c.width || 1 }
 }
 function indOptions (name) {
   if (!SETTINGS[name] || SETTINGS[name].own) return { name }
@@ -132,7 +134,7 @@ function indOptions (name) {
   return { name, ...(params && { calcParams: params }), styles: { lines: colors.map(color => ({ color, size: width })) } }
 }
 function setIndConf (name, change) {
-  state.indSet = { ...state.indSet, [name]: { ...indConf(name), ...change } }
+  state.indSet = { ...state.indSet, [name]: { ...state.indSet?.[name], ...change } }  // only what the user changed: default colours keep following the theme
   chart.overrideIndicator(indOptions(name)); save()
   if (name === 'VP' && change.params) refreshExtras()  // more days need more bars
 }
@@ -141,7 +143,7 @@ function indEditor (name) {
   const head = `<button class="item back" data-back>‹ ${label}</button>`, foot = '<hr><button class="item" data-reset>Valori iniziali</button>'
   if (s.own) return head + s.own() + foot
   const { params, colors, width } = indConf(name)
-  const color = i => `<input type="color" data-c="${i}" value="${colors[i] || LINE_COLORS[i % LINE_COLORS.length]}" aria-label="Colore ${i + 1}">`
+  const color = i => `<input type="color" data-c="${i}" value="${colors[i] || lineColors()[i % LIB_COLORS.length]}" aria-label="Colore ${i + 1}">`
   const num = (i, title) => `<label class="prm">${title}<input type="number" data-p="${i}" value="${params[i]}" min="${whole(s, i) ? 1 : 0.1}" step="${whole(s, i) ? 1 : 'any'}"></label>`
   let body = ''
   if (s.list) body = '<h3>Linee</h3>' + params.map((p, i) => `<div class="prm">${color(i)}${num(i, s.list)}${
@@ -193,16 +195,16 @@ function applyIndicator (name, on) {
 $('#indPop').onclick = e => {
   const ed = e.target.closest('[data-set], [data-back], [data-add], [data-del], [data-w], [data-reset], [data-lv], [data-fl]')
   if (ed) {
-    const d = ed.dataset, name = indEdit, c = name && indConf(name)
+    const d = ed.dataset, name = indEdit, c = name && indConf(name), own = state.indSet[name]?.colors  // own: colours picked by the user
     if (d.set) indEdit = d.set
     else if ('back' in d) indEdit = null
-    else if ('add' in d) setIndConf(name, { params: [...c.params, c.params.at(-1) * 2], colors: [...c.colors, LINE_COLORS[c.params.length % LINE_COLORS.length]] })
-    else if (d.del) setIndConf(name, { params: c.params.filter((_, i) => i !== +d.del), colors: c.colors.filter((_, i) => i !== +d.del) })
+    else if ('add' in d) setIndConf(name, { params: [...c.params, c.params.at(-1) * 2], ...(own && { colors: [...c.colors, lineColors()[c.params.length % LIB_COLORS.length]] }) })
+    else if (d.del) setIndConf(name, { params: c.params.filter((_, i) => i !== +d.del), ...(own && { colors: c.colors.filter((_, i) => i !== +d.del) }) })
     else if (d.w) setIndConf(name, { width: +d.w })
     else if (d.fl) setIndConf(name, { params: c.params.map((p, i) => i === +d.fl ? +!p : p) })
     else if (d.lv) { const k = OPT_SESSIONS.includes(d.lv) ? 'show' : 'hide', list = state.indSet.LIV?.[k] || []; setOwn('LIV', { [k]: list.includes(d.lv) ? list.filter(x => x !== d.lv) : [...list, d.lv] }) }
     else if ('reset' in d && SETTINGS[name].own) { delete state.indSet[name]; applyOwn(); redraw(name); save(); refreshExtras() }
-    else if ('reset' in d) { delete state.indSet[name]; const cs = indConf(name).colors; chart.overrideIndicator({ ...indOptions(name), styles: { lines: LINE_COLORS.map((color, i) => ({ color: cs[i] || color, size: 1 })) } }); save() }
+    else if ('reset' in d) { delete state.indSet[name]; const cs = indConf(name).colors; chart.overrideIndicator({ ...indOptions(name), styles: { lines: lineColors().map((color, i) => ({ color: cs[i] || color, size: 1 })) } }); save() }
     return renderControls()
   }
   if (e.target.closest('[data-cmp-x]')) return setCmp(null)
