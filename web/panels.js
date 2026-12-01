@@ -420,42 +420,53 @@ $('#toEnd').onclick = () => chart.scrollToRealTime()
 
 // --- Symbol search -------------------------------------------------------------------
 const palette = $('#palette')
-let pSrc = 'binance', pIdx = 0, pRows = []
+let pSrc = 'all', pIdx = 0, pRows = []
+// Where word w starts in a name ("xyz:" of Hyperliquid's other exchanges left out), -1 if absent.
+// An Italian word (ALIAS) only matches at the start of a name or after a sign: "oro" finds XAU, not TRXAUD
+const hitAt = (name, w, whole) => {
+  const n = name.toUpperCase().replace(/^\w+:/, '')
+  if (!whole) return n.indexOf(w)
+  const m = new RegExp('(^|[^A-Z])' + w).exec(n); return m ? m.index + m[1].length : -1
+}
 async function renderPalette () {
-  const my = pSrc
-  $('#srcTabs').innerHTML = Object.entries(SRC).filter(([k]) => pMode === 'cmp' ? k === pSrc : k !== 'mt5' || hasMt5)
-    .map(([k, s]) => `<button data-src="${k}" aria-pressed="${k === pSrc}">${s.label}</button>`).join('')
-  let all
-  try { all = await symbolsOf(pSrc) } catch (e) {
-    if (my === pSrc) $('#results').innerHTML = `<p>${pSrc === 'mt5' ? e.message : 'Elenco non disponibile. Controlla la connessione e riprova.'}</p>`
+  const my = pSrc, every = pSrc === 'all', cur = pTarget.state.last.source
+  const srcs = Object.keys(SRC).filter(k => k !== 'mt5' || hasMt5)
+  $('#srcTabs').innerHTML = (pMode === 'cmp' ? [pSrc] : ['all', ...srcs])
+    .map(k => `<button data-src="${k}" aria-pressed="${k === pSrc}">${k === 'all' ? 'Tutte' : SRC[k].label}</button>`).join('')
+  const from = every ? srcs.sort((a, b) => (b === cur) - (a === cur)) : [pSrc]  // the chart's source first
+  if (!$('#results').innerHTML) $('#results').innerHTML = '<p>Carico gli elenchi…</p>'
+  const got = await Promise.allSettled(from.map(symbolsOf))
+  if (my !== pSrc) return
+  if (got.every(r => r.status === 'rejected')) {
+    $('#results').innerHTML = `<p>${pSrc === 'mt5' ? got[0].reason.message : 'Elenco non disponibile. Controlla la connessione e riprova.'}</p>`
     return
   }
-  if (my !== pSrc) return
-  const typed = $('#q').value.trim().toUpperCase(), qs = ALIAS[typed] || [typed], q = qs[0]
+  const all = got.flatMap((r, i) => r.status === 'fulfilled' ? r.value.map(s => ({ ...s, src: from[i] })) : [])
+  const typed = $('#q').value.trim().toUpperCase(), alias = ALIAS[typed], qs = alias || [typed], q = qs[0]
   if (typed) {
-    const at = s => Math.min(...qs.map(w => s.name.toUpperCase().indexOf(w)).filter(i => i >= 0))  // where a searched word starts
-    pRows = all.filter(s => qs.some(w => s.name.toUpperCase().includes(w)))
-      .sort((a, b) => at(a) - at(b) || a.name.length - b.name.length)
+    const at = s => Math.min(...qs.map(w => hitAt(s.name, w, !!alias)).filter(i => i >= 0))  // Infinity: no match
+    pRows = all.filter(s => at(s) < Infinity).sort((a, b) => at(a) - at(b) || a.name.length - b.name.length)
   } else {
-    const fav = SRC[pSrc].fav.map(n => all.find(s => s.name === n)).filter(Boolean)
+    const fav = from.flatMap(k => SRC[k].fav.map(n => all.find(s => s.src === k && s.name === n)).filter(Boolean))
     pRows = [...fav, ...all.filter(s => !fav.includes(s))]
   }
   pRows = pRows.slice(0, 60)  // ponytail: first 60 matches, typing narrows the rest
   const tf = tfTyped($('#q').value.trim())  // "15", "1h", "4H", "1D": a timeframe row on top, Enter picks it
-  if (tf && pMode === 'open' && pSrc === state.last.source) pRows.unshift({ tf, name: 'Timeframe ' + tfLabel(tf), tag: tf === state.last.tf ? 'aperto' : 'timeframe' })
+  if (tf && pMode === 'open' && (every || pSrc === state.last.source)) pRows.unshift({ tf, name: 'Timeframe ' + tfLabel(tf), tag: tf === state.last.tf ? 'aperto' : 'timeframe' })
   pIdx = Math.min(pIdx, Math.max(pRows.length - 1, 0))
+  const sub = s => pMode === 'watch' && state.watch.some(w => w.source === s.src && w.symbol === s.name) ? 'in lista'
+    : pTarget.state.last.source === s.src && pTarget.state.last.symbol === s.name ? 'aperto' : s.tag || ''
   $('#results').innerHTML = pRows.length
     ? pRows.map((s, i) => `<button class="item${i === pIdx ? ' active' : ''}" role="option" aria-selected="${i === pIdx}" data-n="${i}">${s.name}<span class="sub">${
-      pMode === 'watch' && state.watch.some(w => w.source === pSrc && w.symbol === s.name) ? 'in lista'
-        : pTarget.state.last.source === pSrc && pTarget.state.last.symbol === s.name ? 'aperto' : s.tag || ''}</span></button>`).join('')
-    : `<p>${q ? `Nessun simbolo con "${typed.replace(/[<&]/g, c => c === "<" ? "&lt;" : "&amp;")}" su ${SRC[pSrc].label}. Prova un'altra fonte.` : 'Nessun simbolo. Su MT5 compaiono quelli già nel Market Watch.'}</p>`
+      [every && s.src && SRC[s.src].label, sub(s)].filter(Boolean).join(' · ')}</span></button>`).join('')
+    : `<p>${q ? `Nessun simbolo con "${typed.replace(/[<&]/g, c => c === "<" ? "&lt;" : "&amp;")}" ${every ? 'in nessuna fonte.' : `su ${SRC[pSrc].label}. Prova un'altra fonte.`}` : 'Nessun simbolo. Su MT5 compaiono quelli già nel Market Watch.'}</p>`
   $('#results .active')?.scrollIntoView({ block: 'nearest' })
 }
 // mode: open the picked symbol, add it to the watchlist (watch) or compare it on target's chart (cmp, same source only)
 let pMode = 'open', pTarget = window
 function openPalette (mode = 'open', target = window) {
   pMode = mode; pTarget = target; closePops(); target.closePops?.(); pIdx = 0; $('#q').value = ''; pRows = []; $('#results').innerHTML = ''
-  pSrc = target.state.last.source
+  pSrc = mode === 'cmp' ? target.state.last.source : 'all'  // compare: same source only
   $('#q').placeholder = { open: 'Cerca: BTC, oro, NVDA o un timeframe: 15m, 4h', watch: 'Aggiungi alla watchlist: BTC, oro, NVDA', cmp: 'Sovrapponi: argento, ETH, NVDA' }[mode]
   $('#pVerb').textContent = { open: 'apri', watch: 'aggiungi', cmp: 'sovrapponi' }[mode]
   palette.showModal(); renderPalette()
@@ -474,11 +485,11 @@ function pick (i) {
     palette.close(); return pTarget.setCmp(s.name)
   }
   if (pMode === 'watch') {
-    const w = { source: pSrc, symbol: s.name }
+    const w = { source: s.src, symbol: s.name }
     if (state.watch.some(x => wlKey(x) === wlKey(w))) return say(`${s.name} è già nella watchlist.`)
     palette.close(); setWatch([...state.watch, w]); return say(`${s.name} aggiunto alla watchlist`)
   }
-  state.last.source = pSrc; state.last.symbol = s.name
+  state.last.source = s.src; state.last.symbol = s.name
   palette.close(); load()
 }
 $('#symbolBtn').onclick = () => app.openPalette()

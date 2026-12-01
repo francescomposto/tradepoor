@@ -45,6 +45,7 @@ const INDICATORS = [
   ['AO', 'Awesome Oscillator', false], ['ROC', 'ROC', false], ['RVOL', 'Volume relativo all\'ora (RVOL)', false],
   ['STOCH', 'Stocastico', false], ['SRSI', 'Stoch RSI', false], ['MFI', 'Money Flow Index (MFI)', false], ['CMF', 'Chaikin Money Flow (CMF)', false],
   ['AROON', 'Aroon', false], ['TRIX', 'TRIX', false], ['SD', 'Deviazione standard', false], ['BBP', 'Bollinger %B', false], ['BBW', 'Larghezza delle Bollinger', false],
+  ['SQZ', 'Squeeze (Bollinger dentro Keltner)', false],
 ]
 const zig = '<path d="M3 16l5-9 5 6 6-9"/>'
 const ruler = '<path d="M3 15L15 3l4 4L7 19z"/><path d="M7 11l2 2M10 8l2 2M13 5l2 2"/>'

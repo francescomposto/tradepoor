@@ -335,6 +335,22 @@ R.bbands = (bars, n, k) => bars.map((b, i) => {
   const c = w.map(x => x.close), m = mean(c), up = m + k * popSd(c), dn = m - k * popSd(c)
   return { pb: up === dn ? 0.5 : (b.close - dn) / (up - dn), bw: m === 0 ? undefined : (up - dn) / m }
 })
+// Squeeze (§12): least squares in centred form ȳ + slope·(x_last − x̄), true range written out per bar
+R.squeeze = (bars, n, mBB, mKC) => {
+  const d = bars.map((b, i) => {
+    const w = last(bars, i, n); if (!w) return undefined
+    const hi = Math.max(...w.map(x => x.high)), lo = Math.min(...w.map(x => x.low))
+    return b.close - ((hi + lo) / 2 + mean(w.map(x => x.close))) / 2
+  })
+  return bars.map((b, i) => {
+    const y = last(d, i, n); if (!y) return {}
+    const xm = (n - 1) / 2, ym = mean(y)
+    let num = 0, den = 0; y.forEach((v, x) => { num += (x - xm) * (v - ym); den += (x - xm) ** 2 })
+    const tr = last(bars, i, n).map((x, k) => { const p = bars[i - n + 1 + k - 1]; return p ? Math.max(x.high - x.low, Math.abs(x.high - p.close), Math.abs(x.low - p.close)) : x.high - x.low })
+    const kc = mKC * mean(tr), bb = mBB * popSd(last(bars, i, n).map(x => x.close))
+    return { mom: ym + (den ? num / den : 0) * (n - 1 - xm), sqz: 0, on: kc - bb > 1e-9 * Math.max(1, kc) }
+  })
+}
 
 // Liquidity rules, brute force: every bar re-derives what is known at that bar
 const hiOf = (b, d) => d === 1 ? b.high : b.low
@@ -626,9 +642,10 @@ const genArgs = {
   hma: () => [genBars(), ri(1, 16)],
   vwma: () => [genBars(), n6()],
   bbands: () => [genBars(), n6(), pick([0.5, 1, 2])],
+  squeeze: () => [genBars(), n6(), pick([1, 2, 2.5]), pick([1, 1.5, 2])],
 }
 // C5 and block B per-bar indicators: a value on a prefix of the bars equals the value on the whole data (no look-ahead)
-const CAUSAL = ['stoch', 'stddev', 'stochRsi', 'mfi', 'cmf', 'aroon', 'trix', 'hma', 'vwma', 'bbands', 'vwap', 'rvol']
+const CAUSAL = ['stoch', 'stddev', 'stochRsi', 'mfi', 'cmf', 'aroon', 'trix', 'hma', 'vwma', 'bbands', 'vwap', 'rvol', 'squeeze']
 const mod = Object.assign({}, S, I)
 const clone = x => JSON.parse(JSON.stringify(x))
 

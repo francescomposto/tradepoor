@@ -104,6 +104,8 @@ const SETTINGS = {
   ST: { fields: ['ATR', 'Moltiplicatore'], def: [10, 3], ints: [0], lines: ['Rialzo', 'Ribasso'], colors: () => [OV.up, OV.down] },
   KC: { fields: ['Media', 'ATR', 'Moltiplicatore'], def: [20, 10, 2], ints: [0, 1], lines: ['Sopra', 'Media', 'Sotto'] },
   DC: { fields: ['Periodo'], def: [20], lines: ['Sopra', 'Media', 'Sotto'], int: true },
+  SQZ: { fields: ['Periodo', 'Bollinger: deviazioni', 'Keltner: ATR ×'], def: [20, 2, 1.5], ints: [0], lines: ['Rialzo, squeeze spento', 'Ribasso, squeeze acceso'],
+    colors: () => [OV.up, OV.down] },
   ICHI: { fields: ['Tenkan', 'Kijun', 'Span B'], def: [9, 26, 52], lines: ['Tenkan', 'Kijun', 'Chikou', 'Span A', 'Span B'], int: true,
     colors: () => [...lineColors().slice(0, 3), OV.up, OV.down] },
   // flags: values 1/0 shown as switches

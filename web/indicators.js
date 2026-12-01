@@ -9,7 +9,7 @@ const SESSIONS = [['Sydney', 'Australia/Sydney', '08:00', '17:00', true], ['Asia
 // filled by index.html, drawn by the indicators below. fvgColors: [up, down] or null (theme); hide: level groups not drawn
 // cmp: { name, bars } of the compared symbol, or null
 const EXTRA = { fvg: [], levels: [], pivots: [], vpBars: [], trg: [], fvgColors: null, hide: [], cmp: null, pos: [] }
-// FVG colours when none chosen (Francesco 30/11/2026): rising blue (the theme accent), falling red (the falling candles)
+// FVG colours when none chosen (30/11/2026): rising blue (the theme accent), falling red (the falling candles)
 const fvgDefault = () => [OV.accent, OV.down]
 // Legend with the name only: for indicators whose numbers are switches or inner settings, meaningless there
 const NO_PARAMS = () => ({ calcParamsText: '' })
@@ -368,12 +368,60 @@ function bbands (bars, n, mult) {
   })
 }
 
+// Squeeze (§12, Carter's TTM via StockCharts and LazyBear): Bollinger (mean ± mBB·σ) inside Keltner (same mean ±
+// mKC · mean true range) <=> mBB·σ < mKC·TR. Momentum: least-squares line over n bars of close − (Donchian mid + mean) / 2,
+// read on the last bar. on: squeeze on. Both start together, at bar 2n − 1
+function squeeze (bars, n, mBB, mKC) {
+  const c = bars.map(b => b.close), tr = bars.map((b, i) => i ? Math.max(b.high, c[i - 1]) - Math.min(b.low, c[i - 1]) : b.high - b.low)
+  const d = bars.map((b, i) => { const w = win(c, i, n), r = range(bars, i, n); return w && r ? b.close - ((r[0] + r[1]) / 2 + sum(w) / n) / 2 : undefined })
+  const sx = n * (n - 1) / 2, den = n * (n - 1) * n * (2 * n - 1) / 6 - sx * sx  // 0 for n = 1: one point, flat line
+  return bars.map((_, i) => {
+    const y = win(d, i, n); if (!y) return {}
+    const sy = sum(y), sxy = sum(y.map((v, k) => k * v)), slope = den ? (n * sxy - sx * sy) / den : 0
+    const kc = mKC * sum(win(tr, i, n)) / n  // equal within rounding (ticks make exact ties): off
+    return { mom: (sy - slope * sx) / n + slope * (n - 1), sqz: 0, on: kc - mBB * sd(win(c, i, n)) > 1e-9 * Math.max(1, kc) }
+  })
+}
+
 if (typeof module !== 'undefined') module.exports = { findGaps, dayProfiles, rangeProfile, priorLevels, zoneTime, sessionLevels, openingRanges, vwap, pivotLevels, adrLevels, rvol, atr, ema, macd, psar, supertrend, keltner, donchian, ichimoku, heikinAshi,
-  stoch, stddev, rsi, stochRsi, mfi, cmf, aroon, trix, hma, vwma, bbands }
+  stoch, stddev, rsi, stochRsi, mfi, cmf, aroon, trix, hma, vwma, bbands, squeeze }
+
+// --- Labels on a plate, shared with structure.js ------------------------------------------
+// 01/12/2026: bare red/green letters over the candles were "a jumble of letters"; on a plate, in words,
+// they read like FVG's names. tag: centred on (cx, cy), text in the colour of the side
+const FONT = '10px Azeret Mono, Consolas, monospace'
+function tag (ctx, text, cx, cy, color, align = 'center') {
+  ctx.font = FONT
+  const w = ctx.measureText(text).width + 8, x = align === 'left' ? cx : align === 'right' ? cx - w : cx - w / 2
+  ctx.fillStyle = OV.card; ctx.beginPath(); ctx.roundRect(x, cy - 7, w, 14, 3); ctx.fill()
+  ctx.fillStyle = color; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, x + w / 2, cy)
+}
+// Per-candle labels: place(px, edge, dir, text, color), edge = pixel of the candle's tip, dir 1 under it, -1 over it.
+// One touching another moves 15 px further out, at most twice: a third one is left out (the candle still has two).
+// Candles narrower than 4 px: no per-candle labels at all, zoom in to see them.
+// The places taken are shared by all the indicators of a chart during one paint (they draw one after the other in the
+// same task; the list is dropped after it), so a Trigger name and a CRT name no longer cover each other
+let tagPlaces = null
+function tagStack (ctx, chart) {
+  if (!tagPlaces) { tagPlaces = new Map(); queueMicrotask(() => { tagPlaces = null }) }
+  tagPlaces.has(chart) || tagPlaces.set(chart, [])
+  const placed = tagPlaces.get(chart), dense = chart.getBarSpace().bar < 4
+  return (px, edge, dir, text, color) => {
+    if (dense) return
+    ctx.font = FONT
+    const w = ctx.measureText(text).width + 8
+    let cy = edge + dir * 11
+    // ponytail: O(n²) over the visible labels, fine for a few hundred
+    for (let k = 0; placed.some(p => p.dir === dir && Math.abs(p.x - px) < (p.w + w) / 2 + 3 && Math.abs(p.y - cy) < 15); k++) {
+      if (k === 2) return
+      cy += dir * 15
+    }
+    placed.push({ dir, x: px, y: cy, w }); tag(ctx, text, px, cy, color)
+  }
+}
 
 // --- Chart ----------------------------------------------------------------------------
 if (typeof klinecharts !== 'undefined') {
-  const FONT = '10px Azeret Mono, Consolas, monospace'
   // Right-aligned at x, on a plate so candles and zones do not hide it. The words are in the text colour (a red or
   // green word on a tinted zone was unreadable); the colour of the level or zone is the small bar on the left
   // left: x is the left edge instead (a name inside a zone, away from the price scale)
@@ -405,7 +453,7 @@ if (typeof klinecharts !== 'undefined') {
       }
       for (const dir of [1, -1]) {  // one fill per side: zones lying on each other do not add up to a wall of colour
         const side = boxes.filter(b => b.g.dir === dir); if (!side.length) continue
-        // Francesco 30/11/2026: the whole zone well visible until a close passes its far edge (was 12%, hard to see)
+        // 30/11/2026: the whole zone well visible until a close passes its far edge (was 12%, hard to see)
         ctx.beginPath(); for (const b of side) ctx.rect(b.x, b.top, right - b.x, b.h)
         ctx.fillStyle = side[0].color + '38'; ctx.fill()
         ctx.beginPath()  // edges, the left one too, keep each zone readable over the fill
@@ -415,7 +463,7 @@ if (typeof klinecharts !== 'undefined') {
         }
         ctx.strokeStyle = side[0].color + '99'; ctx.lineWidth = 1; ctx.stroke()
       }
-      // Francesco 30/11/2026: the name inside the zone where it starts ("▲ FVG 5m", mark in the zone's colour), none on the right.
+      // 30/11/2026: the name inside the zone where it starts ("▲ FVG 5m", mark in the zone's colour), none on the right.
       // zLevel -1 paints the zones under the candles; the names go on top. A zone goes when a close passes its far edge
       // A name that would cover another is left out (its zone stays); higher timeframes first. 48 px: clear of the tool bar
       const under = ctx.globalCompositeOperation, taken = []
@@ -431,11 +479,12 @@ if (typeof klinecharts !== 'undefined') {
     },
   })
 
-  // Trigger letters under the figure's low (bullish) or over its high (bearish); one label per candle, side and
-  // timeframe ("H E 5m"), labels of other timeframes on the same candle pushed further out
+  // Trigger names under the figure's low (bullish) or over its high (bearish); one label per candle, side and
+  // timeframe ("Hammer Engulf 5m"), labels of other timeframes on the same candle pushed further out
+  const TRG_WORD = { H: 'Hammer', E: 'Engulf', 3: 'Doji', W: 'W', M: 'M' }
   klinecharts.registerIndicator({
     name: 'TRG', shortName: 'Trigger', figures: [], calc: blank,
-    draw ({ ctx, bounding, xAxis, yAxis }) {
+    draw ({ ctx, chart, bounding, xAxis, yAxis }) {
       const marks = new Map()
       for (const e of EXTRA.trg) {
         const x = xAxis.convertTimestampToPixel(e.time)
@@ -444,17 +493,9 @@ if (typeof klinecharts !== 'undefined') {
         if (m) { m.kinds.includes(e.kind) || m.kinds.push(e.kind); m.y = e.dir > 0 ? Math.max(m.y, yAxis.convertToPixel(e.stop)) : Math.min(m.y, yAxis.convertToPixel(e.stop)) }
         else marks.set(key, { x, dir: e.dir, tf: e.tf, kinds: [e.kind], y: yAxis.convertToPixel(e.stop), time: e.time })
       }
-      // a label touching one already placed on its side (neighbouring candles, other timeframes) moves further out
-      ctx.font = FONT; ctx.textAlign = 'center'
-      const placed = []
+      const place = tagStack(ctx, chart)
       for (const m of [...marks.values()].sort((p, q) => p.x - q.x || p.tf.localeCompare(q.tf))) {
-        const text = m.kinds.join(' ') + (m.tf ? ' ' + m.tf : ''), w = ctx.measureText(text).width
-        let y = m.y + m.dir * 4
-        // ponytail: O(n²) over the visible labels, fine for a few hundred
-        while (placed.some(p => p.dir === m.dir && Math.abs(p.x - m.x) < (p.w + w) / 2 + 8 && Math.abs(p.y - y) < 12)) y += m.dir * 12
-        placed.push({ dir: m.dir, x: m.x, y, w })
-        ctx.fillStyle = m.dir > 0 ? OV.up : OV.down; ctx.textBaseline = m.dir > 0 ? 'top' : 'bottom'
-        ctx.fillText(text, m.x, y)
+        place(m.x, m.y, m.dir, m.kinds.map(k => TRG_WORD[k] || k).join(' ') + (m.tf ? ' ' + m.tf : ''), m.dir > 0 ? OV.up : OV.down)
       }
       return true
     },
@@ -622,6 +663,21 @@ if (typeof klinecharts !== 'undefined') {
     name: 'KC', shortName: 'Keltner', calcParams: [20, 10, 2], figures: lines(['up', 'Sopra'], ['mid', 'Media'], ['dn', 'Sotto']),
     calc: (list, { calcParams: [n, na, m] }) => keltner(list, n, na, m),
   })
+  // Squeeze (§12): momentum bars, green above and red below, solid while growing away from zero; dots on zero, red on
+  const lineColor = (ind, def, k) => (ind.styles?.lines?.[k] ?? def.lines[k]).color
+  klinecharts.registerIndicator({
+    name: 'SQZ', shortName: 'Squeeze', calcParams: [20, 2, 1.5], createTooltipDataSource: NO_PARAMS,
+    figures: [
+      { key: 'mom', title: 'Momento: ', type: 'bar', baseValue: 0,
+        styles: ({ data, indicator, defaultStyles }) => {
+          const v = data.current?.mom ?? 0, p = data.prev?.mom, color = lineColor(indicator, defaultStyles, v >= 0 ? 0 : 1)
+          return { style: p === undefined || (v >= 0 ? v >= p : v <= p) ? 'fill' : 'stroke', color, borderColor: color }
+        } },
+      { key: 'sqz', type: 'circle',
+        styles: ({ data, indicator, defaultStyles }) => ({ color: lineColor(indicator, defaultStyles, data.current?.on ? 1 : 0) }) },
+    ],
+    calc: (list, { calcParams: [n, b, k] }) => squeeze(list, n, b, k),
+  })
   klinecharts.registerIndicator({
     name: 'DC', shortName: 'Donchian', calcParams: [20], figures: lines(['up', 'Sopra'], ['mid', 'Media'], ['dn', 'Sotto']),
     calc: (list, { calcParams: [n] }) => donchian(list, n),
@@ -775,5 +831,13 @@ if (typeof module !== 'undefined' && require.main === module) {
   assert.strictEqual(r6(hma(steps, 4).map(r => r.hma ?? null)), r6([null, null, null, null, 15, 16]))
   // %B: close on the upper band of 1 deviation in 2 bars (1 and 3: mean 2, sd 1) = 1; width (3 − 1) / 2 = 1
   assert.deepStrictEqual(bbands([1, 3].map((c, i) => bar(i, c, c, c)), 2, 1)[1], { pb: 1, bw: 1 })
+  // Squeeze (§12), n = 3. Steady rise of 1 a bar: d = 1 everywhere, mom 1 from bar 2n − 2 = 4; 2σ = 1.63 vs TR 1
+  const rise = Array.from({ length: 6 }, (_, i) => bar(i, i, i, i))
+  assert.deepStrictEqual(squeeze(rise, 3, 2, 2).slice(3, 5), [{}, { mom: 1, sqz: 0, on: true }])
+  assert.strictEqual(squeeze(rise, 3, 2, 1.5)[5].on, false)
+  // closes 0 0 0 0 3: d = 0, 0, 1.75 on bars 2-4; line through (0,0) (1,0) (2,1.75) read at 2: 35/24
+  assert.ok(Math.abs(squeeze([0, 0, 0, 0, 3].map((c, i) => bar(i, c, c, c)), 3, 2, 1.5)[4].mom - 35 / 24) < 1e-12)
+  // flat price: no squeeze (σ and TR both 0), momentum 0
+  assert.deepStrictEqual(squeeze(Array.from({ length: 5 }, (_, i) => bar(i, 5, 5)), 2, 2, 1.5)[4], { mom: 0, sqz: 0, on: false })
   console.log('ok indicators')
 }

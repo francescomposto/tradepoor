@@ -304,9 +304,7 @@ if (typeof klinecharts !== 'undefined') {
       if (!res) return true
       const [up, down] = indicator.styles.lines.map(l => l.color), size = indicator.styles.lines[0].size
       const [nS, nI] = indicator.calcParams, x = i => xAxis.convertTimestampToPixel(times[i]), w = bounding.width
-      const text = (s, px, py, color, below) => {
-        ctx.fillStyle = color; ctx.textAlign = 'center'; ctx.textBaseline = below ? 'top' : 'bottom'; ctx.fillText(s, px, py + (below ? 3 : -3))
-      }
+      const text = (s, px, py, color, below) => tag(ctx, s, px, py + (below ? 10 : -10), color)
       ctx.font = '10px Azeret Mono, Consolas, monospace'
       for (const [sc, dash] of [[res.internal, [3, 3]], [res.swing, []]]) {
         if (!sc) continue
@@ -347,7 +345,7 @@ if (typeof klinecharts !== 'undefined') {
       const [, , , , m, , onEq, onSw, onOb, onPd] = indicator.calcParams, w = bounding.width
       const x = i => i === undefined ? w : xAxis.convertTimestampToPixel(t2[i]), y = p => Math.round(yAxis.convertToPixel(p)) + .5
       const col = d => d > 0 ? up : down
-      const text = (s, px, py, color, align, base) => { ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = base; ctx.fillText(s, px, py) }
+      const text = (s, px, py, color, align, base) => tag(ctx, s, px, py + { top: 7, bottom: -7, middle: 0 }[base], color, align)
       const line = (x1, x2, py, color, dash) => { ctx.setLineDash(dash); ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(x1, py); ctx.lineTo(x2, py); ctx.stroke() }
       ctx.font = '10px Azeret Mono, Consolas, monospace'; ctx.lineWidth = size
       if (onPd && r2.pd) {  // two bands from the start of the leg to the right edge
@@ -373,7 +371,7 @@ if (typeof klinecharts !== 'undefined') {
           const x1 = x(e.a), x2 = x(e.end), py = y(e.price)
           if (x2 < 0 || x1 > w) continue
           line(x1, x2, py, col(e.dir), [2, 3])
-          text(e.dir > 0 ? '=H' : '=L', x(e.b), py + (e.dir > 0 ? -3 : 3), col(e.dir), 'center', e.dir > 0 ? 'bottom' : 'top')
+          text(e.dir > 0 ? '= Max' : '= Min', x(e.b), py + (e.dir > 0 ? -3 : 3), col(e.dir), 'center', e.dir > 0 ? 'bottom' : 'top')
         }
       }
       if (onSw) {  // dotted line from the swept pivot to the close back inside
@@ -400,7 +398,7 @@ if (typeof klinecharts !== 'undefined') {
       r3 = crt(b3).filter(e => ind.calcParams[KINDS.indexOf(e.kind)])
       return list.map(() => ({}))
     },
-    draw ({ ctx, indicator, bounding, xAxis, yAxis }) {
+    draw ({ ctx, chart, indicator, bounding, xAxis, yAxis }) {
       const [up, down] = indicator.styles.lines.map(l => l.color), size = indicator.styles.lines[0].size
       const w = bounding.width, x = i => xAxis.convertToPixel(i), y = p => Math.round(yAxis.convertToPixel(p)) + .5
       const shown = r3.filter(e => x(e.t + 5) >= 0 && x(e.from) <= w)
@@ -421,27 +419,19 @@ if (typeof klinecharts !== 'undefined') {
       }
       ctx.setLineDash([])
       // one label per candle and side ("M2 MM"), over the sweep's high or under its low (for M3 the candle before)
-      ctx.font = '10px Azeret Mono, Consolas, monospace'
-      const label = stack(ctx, x, y, b3)
+      const label = stack(ctx, chart, x, y, b3)
       for (const { e, color, kinds } of marks.values()) {
         const near = [b3[e.t], b3[e.t - 1]], tip = e.dir > 0 ? Math.min(...near.map(b => b.low)) : Math.max(...near.map(b => b.high))
-        label(e.t, e.dir, kinds.join(' '), color, tip)
+        label(e.t, e.dir, 'CRT ' + kinds.join(' '), color, tip)
       }
       return true
     },
   })
 
-  // Labels for bar t on side dir (1: under the low, -1: over the high); one touching another moves further out
-  function stack (ctx, x, y, bars) {
-    const placed = []
-    return (t, dir, text, color, tip = dir > 0 ? bars[t].low : bars[t].high) => {
-      const tw = ctx.measureText(text).width, px = x(t)
-      let py = y(tip) + dir * 4
-      // ponytail: O(n²) over the visible labels, fine for a few hundred
-      while (placed.some(p => p.dir === dir && Math.abs(p.x - px) < (p.w + tw) / 2 + 4 && Math.abs(p.y - py) < 12)) py += dir * 12
-      placed.push({ dir, x: px, y: py, w: tw })
-      ctx.fillStyle = color; ctx.textAlign = 'center'; ctx.textBaseline = dir > 0 ? 'top' : 'bottom'; ctx.fillText(text, px, py)
-    }
+  // Labels for bar t on side dir (1: under the low, -1: over the high); tagStack in indicators.js
+  function stack (ctx, chart, x, y, bars) {
+    const place = tagStack(ctx, chart)
+    return (t, dir, text, color, tip = dir > 0 ? bars[t].low : bars[t].high) => place(x(t), y(tip), dir, text, color)
   }
 
   // Indicator OBS, order blocks after a sequence (docs/SMC.md §10.1). calcParams: N bars in a row, minimum change %,
@@ -454,10 +444,10 @@ if (typeof klinecharts !== 'undefined') {
       b4 = lastDone(list) ? list : list.slice(0, -1); r4 = seqOrderBlocks(b4, n, pct, !!whole)
       return list.map(() => ({}))
     },
-    draw ({ ctx, indicator, bounding, xAxis, yAxis }) {
+    draw ({ ctx, chart, indicator, bounding, xAxis, yAxis }) {
       const [up, down] = indicator.styles.lines.map(l => l.color), size = indicator.styles.lines[0].size
       const w = bounding.width, x = i => xAxis.convertToPixel(i), y = p => Math.round(yAxis.convertToPixel(p)) + .5
-      ctx.font = '10px Azeret Mono, Consolas, monospace'; ctx.lineWidth = size
+      ctx.lineWidth = size
       for (const d of [1, -1]) {
         const o = r4.findLast(o => o.dir === d); if (!o) continue
         const x1 = Math.max(0, x(o.i)), color = d > 0 ? up : down
@@ -466,10 +456,10 @@ if (typeof klinecharts !== 'undefined') {
         for (const [p, dash] of [[o.top, []], [o.mid, [4, 3]], [o.bottom, []]]) {
           ctx.setLineDash(dash); ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(x1, y(p)); ctx.lineTo(w, y(p)); ctx.stroke()
         }
-        ctx.setLineDash([]); ctx.fillStyle = color; ctx.textAlign = 'right'; ctx.textBaseline = d > 0 ? 'top' : 'bottom'  // right edge, outside the zone
-        ctx.fillText(d > 0 ? 'OB ▲' : 'OB ▼', w - 64, d > 0 ? y(o.bottom) + 2 : y(o.top) - 2)
+        ctx.setLineDash([])  // right edge, outside the zone; "seq" tells it from the Liquidità's OB
+        tag(ctx, d > 0 ? 'OB seq ▲' : 'OB seq ▼', w - 64, d > 0 ? y(o.bottom) + 9 : y(o.top) - 9, color, 'right')
       }
-      const label = stack(ctx, x, y, b4)
+      const label = stack(ctx, chart, x, y, b4)
       for (const o of r4) if (x(o.i) >= 0 && x(o.i) <= w) label(o.i, o.dir, o.dir > 0 ? '▲' : '▼', o.dir > 0 ? up : down)
       return true
     },
@@ -478,6 +468,7 @@ if (typeof klinecharts !== 'undefined') {
   // Indicator FIG, figures (§10.2, §10.3). calcParams: pivot N, shoulders within ATR ×, then on/off (1/0): engulfing,
   // stars, three soldiers / crows, head and shoulders
   const FIG_KINDS = [['E'], ['SM', 'SS'], ['3S', '3C']]
+  const FIG_WORD = { E: 'Engulf', SM: 'St. mattino', SS: 'St. sera', '3S': '3 soldati', '3C': '3 corvi' }
   let r5 = { cp: [], hs: [] }, b5 = []
   klinecharts.registerIndicator({
     name: 'FIG', shortName: 'Figure', calcParams: [5, 1, 1, 1, 1, 1], createTooltipDataSource: NO_PARAMS, figures: [],
@@ -487,11 +478,11 @@ if (typeof klinecharts !== 'undefined') {
       r5 = { cp: candlePatterns(b5).filter(e => kinds.includes(e.kind)), hs: on[3] ? headShoulders(b5, n, k).filter(f => f.cancel === undefined) : [] }
       return list.map(() => ({}))
     },
-    draw ({ ctx, indicator, bounding, xAxis, yAxis }) {
+    draw ({ ctx, chart, indicator, bounding, xAxis, yAxis }) {
       const [up, down] = indicator.styles.lines.map(l => l.color), size = indicator.styles.lines[0].size
       const w = bounding.width, x = i => xAxis.convertToPixel(i), y = p => Math.round(yAxis.convertToPixel(p)) + .5
-      ctx.font = '10px Azeret Mono, Consolas, monospace'; ctx.lineWidth = size
-      const label = stack(ctx, x, y, b5)
+      ctx.lineWidth = size
+      const label = stack(ctx, chart, x, y, b5)
       // head and shoulders: the five pivots joined; neckline from E2 to the break (dashed while waiting, to the right
       // edge); after the break, the target dashed for as many bars as the figure is wide
       for (const f of r5.hs) {
@@ -505,7 +496,7 @@ if (typeof klinecharts !== 'undefined') {
         ctx.beginPath(); ctx.moveTo(x(E2.i), y(E2.price)); ctx.lineTo(xEnd, y(neck(uEnd))); ctx.stroke()
         if (f.confirm !== undefined) {
           const yt = y(f.target); ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(x(f.confirm), yt); ctx.lineTo(x(f.confirm + E5.i - E1.i), yt); ctx.stroke()
-          ctx.fillStyle = color; ctx.textAlign = 'left'; ctx.textBaseline = f.dir > 0 ? 'bottom' : 'top'; ctx.fillText('obiettivo', x(f.confirm) + 4, yt + (f.dir > 0 ? -2 : 2))
+          tag(ctx, 'obiettivo', x(f.confirm) + 4, yt + (f.dir > 0 ? -9 : 9), color, 'left')
         }
         ctx.setLineDash([])
         const head = f.p[2]
@@ -517,7 +508,7 @@ if (typeof klinecharts !== 'undefined') {
         if (x(e.t) < 0 || x(e.t) > w) continue
         const key = e.t + ' ' + e.dir; marks.has(key) ? marks.get(key).kinds.push(e.kind) : marks.set(key, { e, kinds: [e.kind] })
       }
-      for (const { e, kinds } of marks.values()) label(e.t, e.dir, kinds.join(' '), e.dir > 0 ? up : down)
+      for (const { e, kinds } of marks.values()) label(e.t, e.dir, kinds.map(k => FIG_WORD[k]).join(' '), e.dir > 0 ? up : down)
       return true
     },
   })
