@@ -39,9 +39,10 @@ const INDICATORS = [
   ['VP', 'Volume profile del giorno', true],
   ['STR', 'Struttura (HH, HL, BOS, CHoCH)', true], ['SMC', 'Liquidità, order block, premium/discount', true],
   ['TRG', 'Trigger (hammer, engulfing, W e M)', true], ['CRT', 'CRT, presa del range (M2, M3, MM, IB)', true],
+  ['OBS', 'Order block a sequenza (N candele di fila)', true], ['FIG', 'Figure (engulfing, stelle, tre soldati, testa e spalle)', true],
   ['VOL', 'Volume', false], ['MACD', 'MACD', false], ['RSI', 'RSI', false], ['KDJ', 'Stocastico KDJ', false],
   ['ATR', 'ATR', false], ['CCI', 'CCI', false], ['DMI', 'DMI e ADX', false], ['OBV', 'OBV', false], ['WR', 'Williams %R', false],
-  ['AO', 'Awesome Oscillator', false], ['ROC', 'ROC', false],
+  ['AO', 'Awesome Oscillator', false], ['ROC', 'ROC', false], ['RVOL', 'Volume relativo all\'ora (RVOL)', false],
   ['STOCH', 'Stocastico', false], ['SRSI', 'Stoch RSI', false], ['MFI', 'Money Flow Index (MFI)', false], ['CMF', 'Chaikin Money Flow (CMF)', false],
   ['AROON', 'Aroon', false], ['TRIX', 'TRIX', false], ['SD', 'Deviazione standard', false], ['BBP', 'Bollinger %B', false], ['BBW', 'Larghezza delle Bollinger', false],
 ]
@@ -235,7 +236,11 @@ function error (e) { status(false, 'Fermo'); say(e.message === 'Failed to fetch'
 function ok () {
   lastOk = Date.now()
   unsay('feed')
+  // newest candle ended over 5 min ago on the source's clock: the market is closed (MT5 gold at night), not live
+  // ponytail: MT5 before its broker clock is known (mt5Offset) reads UTC, behind the broker: never says closed
+  const idle = cur && !replay ? srcNow() - cur.timestamp - MS[state.last.tf] : 0
   if (replay) status(false, 'Replay · non in diretta')
+  else if (idle > 3e5) status(false, 'Mercato fermo · nessun prezzo nuovo da ' + (idle < 36e5 ? Math.round(idle / 6e4) + ' min' : Math.round(idle / 36e5) + ' ore'))
   else status(true, 'In diretta · ' + new Date().toLocaleTimeString('it-IT'))
 }
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
@@ -582,11 +587,18 @@ function addSaved ({ tf, under: low, ...d }) {
   if (tf) tfOf[id] = tf
 }
 // One save after the current events: removing 300 drawings (restore, clear) fires 300 onRemoved, one save each was N²
+// Twins: the same drawing, maybe on another layer. Of two the higher stays (the list goes from the bottom up): it is the one seen
+const twinKey = d => JSON.stringify({ ...d, under: undefined })
 let persistQueued = 0
 const persistSoon = () => { if (!persistQueued) persistQueued = setTimeout(() => { persistQueued = 0; persistDrawings() }) }
 function persistDrawings () {
   if (shownKey !== dk() || hist.key !== dk()) return  // hist.key: the other chart may already be on another symbol
-  const now = chart.getOverlays().filter(o => o.id !== drawing && o.points.length && o.points.every(p => p.timestamp)).map(asSaved)
+  // a copy lying on another (the same TradingView link copied twice) goes: deleting one left its twin in place
+  const now = [], seen = new Set()
+  for (const o of chart.getOverlays().filter(o => o.id !== drawing && o.points.length && o.points.every(p => p.timestamp)).reverse()) {
+    const d = asSaved(o), k = twinKey(d)
+    if (seen.has(k)) chart.removeOverlay({ id: o.id }); else { seen.add(k); now.unshift(d) }
+  }
   const before = JSON.stringify(state.drawings[dk()] || [])
   if (JSON.stringify(now) === before) return
   hist.undo.push(before); if (hist.undo.length > 50) hist.undo.shift()
@@ -635,13 +647,20 @@ let pressedFrom = null, shiftHeld = false  // prices at the start of a drag; Shi
 addEventListener('mousemove', e => { shiftHeld = e.shiftKey }, true)
 const handlers = {
   // the tool stays on for the next drawing until Esc or the pointer; a text opens its field on the chart (it saves at the end)
+  // The new drawing stays chosen, as the library shows it (its handles): the look bar changes it. With every drawing locked it
+  // locks too, so "all locked" stays on without clicking it again
+  onDrawStart: () => { if (selected) { selected = null; renderLook() } },
   onDrawEnd: e => {
+    const lockIt = allLocked()  // the others, before this one counts
     drawing = null
     const o = e?.overlay; if (o?.name === 'rect') chart.overrideOverlay({ id: o.id, points: o.points })  // adds the side handles (overlays.js)
+    if (o && lockIt) chart.overrideOverlay({ id: o.id, lock: true })
     const text = NEEDS_TEXT.includes(o?.name)
     if (!text) persistSoon()
-    setTimeout(() => { setTool(tool); if (text) editNote(o.id) })
+    setTimeout(() => { setTool(tool); if (o) { selected = o.id; renderLook(); renderDock() } if (text) editNote(o.id) })
   },
+  // the library deletes a drawing on right click: here it chooses it instead, with its look bar (Canc deletes)
+  onRightClick: e => { if (e.overlay.id === drawing) return; e.preventDefault(); selected = e.overlay.id; renderLook() },
   // Shift while dragging a drawing or one of its points: the prices stay, only the time moves
   onPressedMoveStart: e => { pressedFrom = e.overlay.points.map(p => p.value) },
   onPressedMoving: e => { if (shiftHeld && pressedFrom) e.overlay.points.forEach((p, i) => { if (pressedFrom[i] != null) p.value = pressedFrom[i] }) },
@@ -652,13 +671,23 @@ const handlers = {
   onClick: e => { if (selected !== e.overlay.id) { selected = e.overlay.id; renderLook() } },
   onDeselected: () => { selected = null; renderLook() },
   onDoubleClick: e => editNote(e.overlay.id),
+  // the drawing under the mouse: pressing on a locked one would move the chart without a word (see below)
+  onMouseEnter: e => { hovered = e.overlay.id },
+  onMouseLeave: e => { if (hovered === e.overlay.id) hovered = null },
 }
+let hovered = null
+$('#chart').addEventListener('mousedown', e => {
+  if (!e.button && hovered && chart.getOverlays({ id: hovered })[0]?.lock) say('Disegno bloccato: tasto destro per sceglierlo, poi il lucchetto per sbloccarlo')
+}, true)
 function restoreDrawings () {
   if (drawing && shownKey !== dk()) setTool('cursor')  // another symbol: a half-drawn one has the old prices
   shownKey = dk()
   for (const o of chart.getOverlays()) if (o.id !== drawing) chart.removeOverlay({ id: o.id })  // same symbol: a half-drawn one stays, its tool goes on
   selected = null; renderLook()
-  for (const d of state.drawings[dk()] || []) if (TOOL[d.name]) addSaved(d)
+  const list = state.drawings[dk()] || [], seen = new Set()
+  const uniq = list.toReversed().filter(d => { const k = twinKey(d); return !seen.has(k) && seen.add(k) }).reverse()
+  if (uniq.length < list.length) { state.drawings[dk()] = uniq; save() }  // exact copies saved before 01/12/2026: see persistDrawings
+  for (const d of uniq) if (TOOL[d.name]) addSaved(d)
 }
 
 // --- Sheets: saved charts. Each keeps symbol, timeframe, type, indicators and their settings, scale.

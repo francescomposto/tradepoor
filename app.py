@@ -90,12 +90,16 @@ def _mt5():
     return mt5
 
 
-def _stale(rates, tf):
+def _stale(rates, tf, tick_time=None):
     """A symbol the terminal has not synced yet returns old, sparse cached bars plus the newest ones. Seen as:
     two bars further apart than any market pause (5 days, or 20 bars on long timeframes), or the bars covering
-    more than 6 times their own length plus 5 days (a market open 4 hours a day still fits)."""
+    more than 6 times their own length plus 5 days (a market open 4 hours a day still fits).
+    Or old bars without gaps (USTEC 1h on 30/11: ending on Friday, the tick of now): the newest bar ends more
+    than 10 minutes before the last tick (same broker clock). A closed market's last tick is inside its last bar."""
     bar = int(tf[:-1]) * {"m": 60, "h": 3600, "d": 86400, "w": 604800, "M": 2678400}[tf[-1]]
     t = rates["time"]
+    if len(t) and tick_time and tick_time - (int(t[-1]) + bar) > 600:
+        return True
     if len(t) < 2:
         return False
     return int((t[1:] - t[:-1]).max()) > max(5 * 86400, 20 * bar) or int(t[-1] - t[0]) > 6 * len(t) * bar + 5 * 86400
@@ -125,7 +129,8 @@ def mt5_bars(symbol, tf, end_ms=None, limit=PAGE):
             else:
                 rates = mt5.copy_rates_from_pos(symbol, code, 0, limit)
             error = mt5.last_error()
-        if rates is not None and (small or not _stale(rates, tf)):
+            tick = None if end_ms or small else mt5.symbol_info_tick(symbol)  # the newest bars only
+        if rates is not None and (small or not _stale(rates, tf, tick and tick.time)):
             break
         if time.monotonic() >= give_up:
             if give_up and key not in _waited:
@@ -490,6 +495,13 @@ def check():
                    for b in bars), f"{name}: OHLC out of range"
         assert max(b - a for a, b in zip(ts, ts[1:])) < 5 * 864e5, f"{name}: hole of more than 5 days"
         return ts
+
+    if WINDOWS:  # MT5 bars ending long before the last tick are old (numpy comes with MetaTrader5, Windows only)
+        import numpy as np
+        hours = {"time": np.arange(10) * 3600}  # 10 bars of 1h, the last one 9:00-10:00
+        assert _stale(hours, "1h", 10 * 3600 + 601) and not _stale(hours, "1h", 10 * 3600 + 600)
+        assert not _stale(hours, "1h", 9 * 3600 + 30) and not _stale(hours, "1h"), "mt5: fresh bars seen as old"
+        print("ok mt5 old bars rule")
 
     # Binance: the page asks it directly with the same endTime rule (fetchBarsNow), checked here
     for src, symbol in [("binance", "BTCUSDT")] + ([("mt5", mt5_symbols()[0]["name"])] if "--mt5" in sys.argv else []):

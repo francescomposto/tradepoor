@@ -212,13 +212,89 @@ function crt (bars) {
   return out
 }
 
-if (typeof module !== 'undefined') module.exports = { pivots, alternate, labels, breaks, structure, equalLevels, sweeps, orderBlocks, premiumDiscount, smc, candleTriggers, doubleTriggers, crt }
+// --- Block A (docs/SMC.md §10). Each on the bar t that completes it.
+// Order blocks after a sequence (wugamlo, §10.1): a strictly bearish bar i, then n strictly bullish bars in a row,
+// and |close(i+n) − close(i)| / close(i) ≥ pct %. Zone: open to low of bar i (bearish: open to high), or its whole range.
+// [{ dir, i, t, top, bottom, mid }]
+function seqOrderBlocks (bars, n, pct, whole) {
+  const out = [], side = b => Math.sign(b.close - b.open)
+  for (let i = 0, t = n; t < bars.length; i++, t++) {
+    const b = bars[i], d = -side(b)
+    if (!d || pct > 0 && 100 * Math.abs(bars[t].close - b.close) / Math.abs(b.close) < pct) continue  // 0: off (also on negative prices)
+    let run = true
+    for (let u = i + 1; u <= t && run; u++) run = side(bars[u]) === d
+    if (!run) continue
+    const top = whole || d < 0 ? b.high : b.open, bottom = whole || d > 0 ? b.low : b.open
+    out.push({ dir: d, i, t, top, bottom, mid: (top + bottom) / 2 })
+  }
+  return out
+}
+
+// Head and shoulders (§10.2): five alternated pivots in a row, found when the fifth is confirmed (t). dir -1 = top
+// (bearish), 1 = inverse. The alternation is rebuilt one pivot at a time, so a later pivot replacing the fifth
+// cannot change a figure already shown. Then, from the bar after E5: confirm = first close beyond the neckline
+// (beyond E4 if the neckline slopes against the figure), cancel = first close beyond the head before that.
+// Five different bars, shoulders beyond the neckline, one figure per head (§10.2.10).
+// [{ dir, p: [{ i, price }] × 5, t, height, confirm?, level?, target?, cancel? }]
+function headShoulders (bars, n, k) {
+  const out = [], alt = [], a = atrOf(bars, 14)
+  for (const q of pivots(bars, n)) {
+    const last = alt.at(-1)
+    if (!last || last.dir !== q.dir) alt.push(q)
+    else if (q.dir * (q.price - last.price) >= 0) alt[alt.length - 1] = q
+    else continue
+    if (alt.length < 5) continue
+    const E = alt.slice(-5), [e1, e2, e3, e4, e5] = E.map(e => e.price), s = e3 > e1 ? 1 : -1  // s 1: highs at E1, E3, E5
+    if (E[0].dir !== s || s * (e3 - e1) <= 0 || s * (e3 - e5) <= 0 || !(Math.abs(e1 - e5) <= k * a[q.c])) continue
+    if (E.some((e, j) => j && e.i === E[j - 1].i)) continue  // §10.2.10: five different bars
+    const neck = u => e2 + (e4 - e2) * (u - E[1].i) / (E[3].i - E[1].i)
+    if (s * (e1 - neck(E[0].i)) <= 0 || s * (e5 - neck(E[4].i)) <= 0) continue  // shoulders beyond the neckline
+    if (out.some(g => g.dir === -s && g.p[2].i === E[2].i)) continue  // one figure per head: the first stays
+    const f = { dir: -s, p: E.map(e => ({ i: e.i, price: e.price })), t: q.c, height: s * (e3 - neck(E[2].i)) }
+    for (let u = E[4].i + 1; u < bars.length; u++) {
+      const c = bars[u].close, lvl = s * (e4 - e2) < 0 ? e4 : neck(u)  // top: a falling neckline is unfavourable
+      if (s * (c - e3) > 0) { f.cancel = u; break }
+      if (s * (c - lvl) < 0) { Object.assign(f, { confirm: u, level: lvl, target: lvl - s * f.height }); break }
+    }
+    out.push(f)
+  }
+  return out
+}
+
+// Candle patterns (§10.3), TA-Lib's rules: SM / SS morning and evening star, 3S three white soldiers, 3C three black
+// crows, E the Trigger's engulfing. White = close ≥ open (a doji too). [{ t, dir, kind }]
+function candlePatterns (bars) {
+  const out = [], body = b => Math.abs(b.close - b.open), range = b => b.high - b.low
+  const white = b => b.close >= b.open, top = b => Math.max(b.open, b.close), bot = b => Math.min(b.open, b.close)
+  // TA-Lib average of a setting for bar k: factor × the mean of the measure over the p bars before k
+  const avg = (f, p, x) => k => { let s = 0; for (let j = k - p; j < k; j++) s += f(bars[j]); return x * s / p }
+  const long = avg(body, 10, 1), short = avg(body, 10, 1), vshort = avg(range, 10, 0.1), near = avg(range, 5, 0.2), far = avg(range, 5, 0.6)
+  for (let i = 12; i < bars.length; i++) {
+    const [b0, b1, b2, b3] = [bars[i - 3], bars[i - 2], bars[i - 1], bars[i]], add = (dir, kind) => out.push({ t: i, dir, kind })
+    // stars, penetration 0.3: a long body, a short one gapping away from it, a body back into the first
+    if (body(b2) <= short(i - 1) && body(b3) > short(i) && body(b1) > long(i - 2)) {
+      if (!white(b1) && top(b2) < bot(b1) && white(b3) && b3.close > b1.close + body(b1) * 0.3) add(1, 'SM')
+      if (white(b1) && bot(b2) > top(b1) && !white(b3) && b3.close < b1.close - body(b1) * 0.3) add(-1, 'SS')
+    }
+    if ([b1, b2, b3].every((b, j) => white(b) && b.high - b.close < vshort(i - 2 + j)) && b1.close < b2.close && b2.close < b3.close &&
+      b2.open > b1.open && b2.open <= b1.close + near(i - 2) && b3.open > b2.open && b3.open <= b2.close + near(i - 1) &&
+      body(b2) > body(b1) - far(i - 2) && body(b3) > body(b2) - far(i - 1) && body(b3) > short(i)) add(1, '3S')
+    // crows: not the soldiers' mirror in TA-Lib. A white candle before, each open inside the body before, no lower shadow
+    if (i >= 13 && white(b0) && [b1, b2, b3].every((b, j) => !white(b) && b.close - b.low < vshort(i - 2 + j)) &&
+      b2.open < b1.open && b2.open > b1.close && b3.open < b2.open && b3.open > b2.close &&
+      b0.high > b1.close && b1.close > b2.close && b2.close > b3.close) add(-1, '3C')
+  }
+  for (const e of candleTriggers(bars)) if (e.kind === 'E') out.push({ t: e.t, dir: e.dir, kind: 'E' })
+  return out.sort((x, y) => x.t - y.t)
+}
+
+if (typeof module !== 'undefined') module.exports = { pivots, alternate, labels, breaks, structure, equalLevels, sweeps, orderBlocks, premiumDiscount, smc, candleTriggers, doubleTriggers, crt, seqOrderBlocks, headShoulders, candlePatterns }
 
 // --- Chart: indicator STR. calcParams: N swing, N internal, internal on (1/0), break on the wick (1/0) -----------
 if (typeof klinecharts !== 'undefined') {
   let res = null, times = []  // last calculation, read by draw
   klinecharts.registerIndicator({
-    name: 'STR', shortName: 'Struttura', calcParams: [50, 5, 1, 0], figures: [],
+    name: 'STR', shortName: 'Struttura', calcParams: [50, 5, 1, 0], createTooltipDataSource: NO_PARAMS, figures: [],
     calc (list, ind) {
       const [nS, nI, inOn, wick] = ind.calcParams, bars = lastDone(list) ? list : list.slice(0, -1)  // the newest bar may be forming (index.html)
       times = bars.map(b => b.timestamp); res = structure(bars, nS, inOn ? nI : 0, !!wick)
@@ -259,7 +335,7 @@ if (typeof klinecharts !== 'undefined') {
   // then on/off (1/0): equal highs/lows, sweeps, order blocks, premium/discount
   let r2 = null, t2 = []
   klinecharts.registerIndicator({
-    name: 'SMC', shortName: 'Liquidità', calcParams: [10, 0.25, 0.25, 3, 5, 50, 1, 1, 1, 1], figures: [],
+    name: 'SMC', shortName: 'Liquidità', calcParams: [10, 0.25, 0.25, 3, 5, 50, 1, 1, 1, 1], createTooltipDataSource: NO_PARAMS, figures: [],
     calc (list, ind) {
       const [n, k, x, z, , nS] = ind.calcParams, bars = lastDone(list) ? list : list.slice(0, -1)
       t2 = bars.map(b => b.timestamp); r2 = smc(bars, n, k, x, z, nS)
@@ -318,7 +394,7 @@ if (typeof klinecharts !== 'undefined') {
   const KINDS = ['M2', 'M3', 'MM', 'IB']
   let r3 = [], b3 = []
   klinecharts.registerIndicator({
-    name: 'CRT', shortName: 'CRT', calcParams: [0, 1, 0, 1], figures: [],
+    name: 'CRT', shortName: 'CRT', calcParams: [0, 1, 0, 1], createTooltipDataSource: NO_PARAMS, figures: [],
     calc (list, ind) {
       b3 = lastDone(list) ? list : list.slice(0, -1)
       r3 = crt(b3).filter(e => ind.calcParams[KINDS.indexOf(e.kind)])
@@ -345,18 +421,103 @@ if (typeof klinecharts !== 'undefined') {
       }
       ctx.setLineDash([])
       // one label per candle and side ("M2 MM"), over the sweep's high or under its low (for M3 the candle before)
-      ctx.font = '10px Azeret Mono, Consolas, monospace'; ctx.textAlign = 'center'
-      const placed = []  // a label touching one already placed on its side moves further out, as in the Trigger's
+      ctx.font = '10px Azeret Mono, Consolas, monospace'
+      const label = stack(ctx, x, y, b3)
       for (const { e, color, kinds } of marks.values()) {
         const near = [b3[e.t], b3[e.t - 1]], tip = e.dir > 0 ? Math.min(...near.map(b => b.low)) : Math.max(...near.map(b => b.high))
-        const text = kinds.join(' '), tw = ctx.measureText(text).width, px = x(e.t)
-        let py = y(tip) + e.dir * 4
-        // ponytail: O(n²) over the visible labels, fine for a few hundred
-        while (placed.some(p => p.dir === e.dir && Math.abs(p.x - px) < (p.w + tw) / 2 + 4 && Math.abs(p.y - py) < 12)) py += e.dir * 12
-        placed.push({ dir: e.dir, x: px, y: py, w: tw })
-        ctx.fillStyle = color; ctx.textBaseline = e.dir > 0 ? 'top' : 'bottom'
-        ctx.fillText(text, px, py)
+        label(e.t, e.dir, kinds.join(' '), color, tip)
       }
+      return true
+    },
+  })
+
+  // Labels for bar t on side dir (1: under the low, -1: over the high); one touching another moves further out
+  function stack (ctx, x, y, bars) {
+    const placed = []
+    return (t, dir, text, color, tip = dir > 0 ? bars[t].low : bars[t].high) => {
+      const tw = ctx.measureText(text).width, px = x(t)
+      let py = y(tip) + dir * 4
+      // ponytail: O(n²) over the visible labels, fine for a few hundred
+      while (placed.some(p => p.dir === dir && Math.abs(p.x - px) < (p.w + tw) / 2 + 4 && Math.abs(p.y - py) < 12)) py += dir * 12
+      placed.push({ dir, x: px, y: py, w: tw })
+      ctx.fillStyle = color; ctx.textAlign = 'center'; ctx.textBaseline = dir > 0 ? 'top' : 'bottom'; ctx.fillText(text, px, py)
+    }
+  }
+
+  // Indicator OBS, order blocks after a sequence (docs/SMC.md §10.1). calcParams: N bars in a row, minimum change %,
+  // whole range (1/0). Lines of the last block per side to the right edge, a ▲/▼ on every block's bar
+  let r4 = [], b4 = []
+  klinecharts.registerIndicator({
+    name: 'OBS', shortName: 'OB a sequenza', calcParams: [5, 0, 0], createTooltipDataSource: NO_PARAMS, figures: [],
+    calc (list, ind) {
+      const [n, pct, whole] = ind.calcParams
+      b4 = lastDone(list) ? list : list.slice(0, -1); r4 = seqOrderBlocks(b4, n, pct, !!whole)
+      return list.map(() => ({}))
+    },
+    draw ({ ctx, indicator, bounding, xAxis, yAxis }) {
+      const [up, down] = indicator.styles.lines.map(l => l.color), size = indicator.styles.lines[0].size
+      const w = bounding.width, x = i => xAxis.convertToPixel(i), y = p => Math.round(yAxis.convertToPixel(p)) + .5
+      ctx.font = '10px Azeret Mono, Consolas, monospace'; ctx.lineWidth = size
+      for (const d of [1, -1]) {
+        const o = r4.findLast(o => o.dir === d); if (!o) continue
+        const x1 = Math.max(0, x(o.i)), color = d > 0 ? up : down
+        if (x1 > w) continue
+        ctx.fillStyle = color + '14'; ctx.fillRect(x1, y(o.top), w - x1, y(o.bottom) - y(o.top))
+        for (const [p, dash] of [[o.top, []], [o.mid, [4, 3]], [o.bottom, []]]) {
+          ctx.setLineDash(dash); ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(x1, y(p)); ctx.lineTo(w, y(p)); ctx.stroke()
+        }
+        ctx.setLineDash([]); ctx.fillStyle = color; ctx.textAlign = 'right'; ctx.textBaseline = d > 0 ? 'top' : 'bottom'  // right edge, outside the zone
+        ctx.fillText(d > 0 ? 'OB ▲' : 'OB ▼', w - 64, d > 0 ? y(o.bottom) + 2 : y(o.top) - 2)
+      }
+      const label = stack(ctx, x, y, b4)
+      for (const o of r4) if (x(o.i) >= 0 && x(o.i) <= w) label(o.i, o.dir, o.dir > 0 ? '▲' : '▼', o.dir > 0 ? up : down)
+      return true
+    },
+  })
+
+  // Indicator FIG, figures (§10.2, §10.3). calcParams: pivot N, shoulders within ATR ×, then on/off (1/0): engulfing,
+  // stars, three soldiers / crows, head and shoulders
+  const FIG_KINDS = [['E'], ['SM', 'SS'], ['3S', '3C']]
+  let r5 = { cp: [], hs: [] }, b5 = []
+  klinecharts.registerIndicator({
+    name: 'FIG', shortName: 'Figure', calcParams: [5, 1, 1, 1, 1, 1], createTooltipDataSource: NO_PARAMS, figures: [],
+    calc (list, ind) {
+      const [n, k, ...on] = ind.calcParams, kinds = FIG_KINDS.filter((_, j) => on[j]).flat()
+      b5 = lastDone(list) ? list : list.slice(0, -1)
+      r5 = { cp: candlePatterns(b5).filter(e => kinds.includes(e.kind)), hs: on[3] ? headShoulders(b5, n, k).filter(f => f.cancel === undefined) : [] }
+      return list.map(() => ({}))
+    },
+    draw ({ ctx, indicator, bounding, xAxis, yAxis }) {
+      const [up, down] = indicator.styles.lines.map(l => l.color), size = indicator.styles.lines[0].size
+      const w = bounding.width, x = i => xAxis.convertToPixel(i), y = p => Math.round(yAxis.convertToPixel(p)) + .5
+      ctx.font = '10px Azeret Mono, Consolas, monospace'; ctx.lineWidth = size
+      const label = stack(ctx, x, y, b5)
+      // head and shoulders: the five pivots joined; neckline from E2 to the break (dashed while waiting, to the right
+      // edge); after the break, the target dashed for as many bars as the figure is wide
+      for (const f of r5.hs) {
+        const [E1, E2, , E4, E5] = f.p, end = f.confirm ?? Infinity, color = f.dir > 0 ? up : down
+        if (x(E1.i) > w || (f.confirm !== undefined && x(f.confirm + E5.i - E1.i) < 0)) continue
+        ctx.setLineDash([]); ctx.strokeStyle = color + '80'; ctx.beginPath(); f.p.forEach(e => ctx.lineTo(x(e.i), y(e.price))); ctx.stroke()
+        // waiting: to the bar at the right edge; confirmed: to its bar, even off screen (the canvas clips, the slope stays)
+        const neck = u => E2.price + (E4.price - E2.price) * (u - E2.i) / (E4.i - E2.i)
+        const uEnd = end === Infinity ? xAxis.convertFromPixel(w) : end, xEnd = x(uEnd)
+        ctx.setLineDash(f.confirm === undefined ? [4, 3] : []); ctx.strokeStyle = color
+        ctx.beginPath(); ctx.moveTo(x(E2.i), y(E2.price)); ctx.lineTo(xEnd, y(neck(uEnd))); ctx.stroke()
+        if (f.confirm !== undefined) {
+          const yt = y(f.target); ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(x(f.confirm), yt); ctx.lineTo(x(f.confirm + E5.i - E1.i), yt); ctx.stroke()
+          ctx.fillStyle = color; ctx.textAlign = 'left'; ctx.textBaseline = f.dir > 0 ? 'bottom' : 'top'; ctx.fillText('obiettivo', x(f.confirm) + 4, yt + (f.dir > 0 ? -2 : 2))
+        }
+        ctx.setLineDash([])
+        const head = f.p[2]
+        label(head.i, f.dir, f.dir > 0 ? 'T&S inv.' : 'T&S', color, head.price)  // over a top's head, under an inverse one
+      }
+      // candle figures: one label per candle and side ("E SM")
+      const marks = new Map()
+      for (const e of r5.cp) {
+        if (x(e.t) < 0 || x(e.t) > w) continue
+        const key = e.t + ' ' + e.dir; marks.has(key) ? marks.get(key).kinds.push(e.kind) : marks.set(key, { e, kinds: [e.kind] })
+      }
+      for (const { e, kinds } of marks.values()) label(e.t, e.dir, kinds.join(' '), e.dir > 0 ? up : down)
       return true
     },
   })
@@ -493,5 +654,95 @@ if (typeof module !== 'undefined' && require.main === module) {
   assert.deepStrictEqual(k([c(11, 13, 10.5, 12), c(11, 11, 9, 10), c(10, 13.5, 10, 12)]), [])
   // a high of 14 on the 4th candle before does not count: the range is still 9-13
   assert.deepStrictEqual(k([c(11, 14, 10, 11), R0, c(11, 13, 10.5, 12), c(11, 11, 9, 10), c(10, 13.5, 10, 12)]), [[4, -1, 'MM', 1, 13, 9]])
+  // 12. order blocks after a sequence: a bearish bar (open 10, low 9, close 9.5), then bullish closes 9.6 ... 10
+  const ups = m => Array.from({ length: m }, (_, j) => c(9.5 + j / 10, 9.7 + j / 10, 9.4 + j / 10, 9.6 + j / 10))
+  const sob = (bars, ...a) => seqOrderBlocks(bars, ...a).map(o => [o.dir, o.i, o.t, o.top, o.bottom, o.mid])
+  const red = c(10, 10.5, 9, 9.5)
+  assert.deepStrictEqual(sob([red, ...ups(5)], 5, 0, 0), [[1, 0, 5, 10, 9, 9.5]])
+  assert.deepStrictEqual(sob([red, ...ups(5)], 5, 0, 1), [[1, 0, 5, 10.5, 9, 9.75]])
+  assert.deepStrictEqual(sob([red, ...ups(4)], 5, 0, 0), [])
+  assert.deepStrictEqual(sob([red, ...ups(7)], 5, 0, 0).length, 1)  // a longer run: still one block, on the bearish bar
+  // a doji breaks the run; so does a doji as the first bar
+  assert.deepStrictEqual(sob([red, ...ups(2), c(9.8, 9.9, 9.7, 9.8), ...ups(2)], 5, 0, 0), [])
+  assert.deepStrictEqual(sob([c(9.5, 10, 9, 9.5), ...ups(5)], 5, 0, 0), [])
+  // threshold: 9.5 -> 10 is 5.26%
+  assert.strictEqual(sob([red, ...ups(5)], 5, 5.2, 0).length, 1)
+  assert.deepStrictEqual(sob([red, ...ups(5)], 5, 5.3, 0), [])
+  // bearish mirror (prices 20 - x): zone from the open (10) to the high (11)
+  const mir = b => c(20 - b.open, 20 - b.low, 20 - b.high, 20 - b.close)
+  assert.deepStrictEqual(sob([red, ...ups(5)].map(mir), 5, 0, 0), [[-1, 0, 5, 11, 10, 10.5]])
+  // 13. head and shoulders: highs 110.5 (bar 20), 116.5 (60), 110.5 (100), lows 103.5 (40, 80); known at bar 105.
+  // The fall to 95 (0.75 a bar) closes under the flat neckline at bar 109 (103.25). Height 13, target 90.5
+  const hs = (bars, k = 1) => headShoulders(bars, 5, k).map(f => [f.dir, f.p.map(e => e.i).join(), f.t, f.height, f.confirm, f.level, f.target, f.cancel])
+  const top = make(series(100, 110, 104, 116, 104, 110, 95))
+  assert.deepStrictEqual(hs(top), [[-1, '20,40,60,80,100', 105, 13, 109, 103.5, 90.5, undefined]])
+  assert.deepStrictEqual(hs(make(series(100, 90, 96, 84, 96, 90, 105))), [[1, '20,40,60,80,100', 105, 13, 109, 96.5, 109.5, undefined]])
+  // a close over the head (116.5) before any under the neckline: cancelled at bar 138 (116.8)
+  assert.deepStrictEqual(hs(make(series(100, 110, 104, 116, 104, 110, 106, 118))), [[-1, '20,40,60,80,100', 105, 13, undefined, undefined, undefined, 138]])
+  // falling neckline (103.5 -> 101.5): confirmed by the first close under E4 (101, bar 109), not under the line (bar 110).
+  // Height 116.5 - 102.5 (the neckline under the head)
+  assert.deepStrictEqual(hs(make(series(100, 110, 104, 116, 102, 110, 90))), [[-1, '20,40,60,80,100', 105, 14, 109, 101.5, 87.5, undefined]])
+  // shoulders 110.5 and 113.5: 3 apart, over 1 ATR (about 1.2), within 3
+  const uneven = make(series(100, 110, 104, 116, 104, 113, 95)), a105 = atrOf(uneven, 14)[105]
+  assert.ok(a105 < 3 && 3 * a105 > 3)
+  assert.deepStrictEqual(hs(uneven), [])
+  assert.strictEqual(hs(uneven, 3).length, 1)
+  // a head no higher than a shoulder is no figure
+  assert.deepStrictEqual(hs(make(series(100, 110, 104, 110, 104, 108, 95)), 5), [])
+  // §10.2.10. A steep rising neckline (103.5 -> 108.5) runs at 111 under E5 (110.5): no figure (it was confirmed at once)
+  assert.deepStrictEqual(hs(make(series(100, 110, 104, 116, 109, 110, 95))), [])
+  // a higher high (111.2, bar 110) replaces E5 with no low between: one figure per head, the first
+  const ix = a => a.map((b, i) => ({ ...b, timestamp: i }))
+  const flat = [...Array(5)].map(() => c(110, 110.4, 109.9, 110.1)), climb = [110.4, 110.6, 110.8, 111, 111.2].map(h => c(h - .3, h, h - .3, h - .2))
+  const twice = ix([...make(series(100, 110, 104, 116, 104, 110)), ...flat, ...climb, ...make(series(110.6, 95)).slice(0, 21)])
+  assert.deepStrictEqual(hs(twice, 3).map(f => f[1]), ['20,40,60,80,100'])
+  // a bar that is a high and a low pivot (17) cannot be two pivots of the figure (n = 1)
+  const both = ix([...Array.from({ length: 14 }, () => c(10, 10.5, 9, 10)), c(9.5, 10, 9, 9.5), c(11, 12, 10, 11), c(10, 11, 9.5, 10),
+    c(10, 15, 7, 10), c(10, 13, 8, 10), c(10, 12, 7.5, 10), c(10, 12.5, 9, 10), c(10, 11, 10, 10), c(10, 10.5, 10, 10), c(5, 5.5, 4, 4.5)])
+  assert.deepStrictEqual(headShoulders(both, 1, 10), [])
+  // 14. candle patterns. 10 quiet bars (body 0.5, range 2) before each
+  const quiet = n => Array.from({ length: n }, () => c(100, 101, 99, 100.5))
+  const cp = bars => candlePatterns(bars).map(e => [e.t, e.dir, e.kind])
+  // morning star: long black (body 5 over an average of 0.5), short body under it, white closing over 105 + 5 × 0.3
+  const star = [c(110, 110.5, 104.5, 105), c(103.5, 104, 103, 103.8), c(104, 107.5, 103.8, 107)]
+  assert.deepStrictEqual(cp([...quiet(10), ...star]), [[12, 1, 'SM']])
+  assert.deepStrictEqual(cp([...quiet(9), ...star]), [])  // TA-Lib's first possible bar is 12
+  assert.deepStrictEqual(cp([...quiet(10), ...star.slice(0, 2), c(104, 107.5, 103.8, 106.5)]), [])  // exactly at the penetration
+  assert.deepStrictEqual(cp([...quiet(10), ...star].map(b => mir({ ...b, open: b.open - 100, high: b.high - 100, low: b.low - 100, close: b.close - 100 }))), [[12, -1, 'SS']])
+  // three white soldiers: upper shadows 0.05 (under 0.1 × the average range, 0.2), each open inside the body before
+  const sold = [c(100, 102.05, 99.9, 102), c(101.5, 103.55, 101.4, 103.5), c(103, 105.05, 102.9, 105)]
+  assert.deepStrictEqual(cp([...quiet(10), ...sold]), [[12, 1, '3S']])
+  // the third opens at 104: more than Near (0.41) over the second's close; an upper shadow of 0.3 on the second
+  assert.deepStrictEqual(cp([...quiet(10), ...sold.slice(0, 2), c(104, 105.05, 103.9, 105)]), [])
+  assert.deepStrictEqual(cp([...quiet(10), sold[0], c(101.5, 103.8, 101.4, 103.5), sold[2]]), [])
+  // three black crows after a white candle, each opening inside the body before, lower shadows 0.05
+  const crows = [c(104, 106, 103.9, 105.9), c(105.8, 105.9, 103.95, 104), c(105, 105.2, 102.95, 103), c(104, 104.1, 101.95, 102)]
+  assert.deepStrictEqual(cp([...quiet(10), ...crows]), [[13, -1, '3C']])
+  assert.deepStrictEqual(cp([...quiet(9), ...crows]), [])  // TA-Lib's first possible bar is 13
+  assert.deepStrictEqual(cp([...quiet(10), c(106, 106.1, 103.9, 104), ...crows.slice(1)]), [])  // a black candle before
+  // engulfing: the Trigger's
+  assert.deepStrictEqual(cp([...fall(50), eng]), [[50, 1, 'E']])
+  // 15. no look-ahead on a random walk: on every prefix, the same figures up to its last bar
+  let seed = 7
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+  const walk = []
+  for (let i = 0, x = 100; i < 600; i++) {
+    const o = x; x = Math.round((x + (rnd() - 0.5) * 2) * 10) / 10
+    walk.push({ timestamp: i, open: o, high: Math.max(o, x) + Math.round(rnd() * 5) / 10, low: Math.min(o, x) - Math.round(rnd() * 5) / 10, close: x })
+  }
+  const hsUpto = (fs, L) => fs.filter(f => f.t < L).map(f => {
+    const g = { ...f }
+    if (!(g.confirm < L)) { delete g.confirm; delete g.level; delete g.target }
+    if (!(g.cancel < L)) delete g.cancel
+    return g
+  })
+  const allOb = seqOrderBlocks(walk, 3, 0, 0), allHs = headShoulders(walk, 3, 1), allCp = candlePatterns(walk)
+  assert.ok(allOb.length > 5 && allHs.length > 2 && allHs.some(f => f.confirm) && allCp.length > 2)
+  for (let L = 1; L <= walk.length; L++) {
+    const part = walk.slice(0, L)
+    assert.deepStrictEqual(seqOrderBlocks(part, 3, 0, 0), allOb.filter(o => o.t < L))
+    assert.deepStrictEqual(headShoulders(part, 3, 1), hsUpto(allHs, L))
+    assert.deepStrictEqual(candlePatterns(part), allCp.filter(e => e.t < L))
+  }
   console.log('ok structure')
 }

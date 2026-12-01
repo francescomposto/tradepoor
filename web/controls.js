@@ -23,13 +23,21 @@ function renderControls () {
     '<h3>Colori candele</h3>' + [['up', 'Rialzo'], ['down', 'Ribasso']].map(([k, label]) => `<label class="prm"><input type="color" data-cc="${k}" value="${OV[k]}">${label}</label>`).join('') +
     (state.look.up || state.look.down ? '<button class="item" data-cc-reset>Colori del tema</button>' : '') +
     (SIDE ? '' : '<hr><button class="item" data-look-reset>Aspetto iniziale<span class="sub">colori, indicatori, scala</span></button>')
-  $('#indPop').innerHTML = indEdit ? indEditor(indEdit) : checkItem('data-lg', 1, 'Legenda in alto a sinistra', legendOn()) + '<h3>Sul grafico</h3>' + cmpItem() + INDICATORS.filter(i => i[2]).map(indItem).join('') +
-    '<h3>In un pannello</h3>' + INDICATORS.filter(i => !i[2]).map(indItem).join('')
+  renderInd()
+  $('#legendBtn').setAttribute('aria-pressed', legendOn())
   fitBar()
 }
-const cmpItem = () => state.cmp
-  ? `<div class="row"><button class="item" data-cmp>Sovrapposto: ${state.cmp}<span class="sub">cambia</span></button><button class="ib star" data-cmp-x aria-label="Togli ${state.cmp} dal grafico" data-tip="Togli">×</button></div>`
-  : '<button class="item" data-cmp>Sovrapponi un simbolo…<span class="sub">O</span></button>'
+// Indicator menu: a search on top (typed words in the name, accents ignored), then the list
+let indQ = ''
+const fold = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+function renderInd () {
+  const p = $('#indPop'), q = fold(indQ.trim())
+  if (indEdit) return void (p.innerHTML = indEditor(indEdit))
+  const part = (title, main) => { const l = INDICATORS.filter(i => !!i[2] === main && fold(i[0] + ' ' + i[1]).includes(q)); return l.length ? `<h3>${title}</h3>` + l.map(indItem).join('') : '' }
+  p.innerHTML = '<input type="search" id="indQ" class="find" placeholder="Cerca un indicatore" aria-label="Cerca un indicatore" autocomplete="off">' +
+    (part('Sul grafico', true) + part('In un pannello', false) || '<p>Nessun indicatore con questo nome</p>')
+  $('#indQ').value = indQ
+}
 const indItem = ([name, label]) => {
   const on = state.indicators.includes(name), item = checkItem('data-i', name, label, on, name)
   return (on && SETTINGS[name] ? `<div class="row">${item}<button class="ib star" data-set="${name}" aria-label="Impostazioni: ${label}" data-tip="Impostazioni">${svg(gear)}</button></div>` : item) +
@@ -82,7 +90,10 @@ const SETTINGS = {
   SAR: { fields: ['Inizio %', 'Passo %', 'Massimo %'], def: [2, 2, 20] },
   MACD: { fields: ['Veloce', 'Lenta', 'Segnale'], def: [12, 26, 9], lines: ['DIF', 'DEA'], int: true },
   KDJ: { fields: ['Periodo', 'K', 'D'], def: [9, 3, 3], lines: ['K', 'D', 'J'], int: true },
-  VWAP: { lines: ['VWAP'] },
+  VWAP: { fields: ['Banda 1: deviazioni ×', 'Banda 2: deviazioni ×'], def: [1, 2], zero: [0, 1], lines: ['VWAP', 'Banda 1', 'Banda 2'] },
+  PIV: { def: [1, 0, 0], flags: [[0, 'Classici'], [1, 'Fibonacci'], [2, 'Camarilla']] },
+  RVOL: { fields: ['Giorni di confronto'], def: [5, 1], ints: [0], flags: [[1, 'Cumulativo: volume dall\'inizio del giorno']], lines: ['Sopra 1'],
+    colors: () => [OV.accent] },
   CCI: { fields: ['Periodo'], def: [20], lines: ['CCI'], int: true },
   DMI: { fields: ['Periodo', 'Media ADX'], def: [14, 6], lines: ['+DI', '−DI', 'ADX', 'ADXR'], int: true },
   OBV: { fields: ['Media'], def: [30], lines: ['OBV', 'Media'], int: true },
@@ -102,6 +113,11 @@ const SETTINGS = {
     def: [10, 0.25, 0.25, 3, 5, 50, 1, 1, 1, 1], ints: [0, 3, 4, 5], flags: [[6, 'Massimi e minimi uguali'], [7, 'Sweep'], [8, 'Order block e breaker'], [9, 'Premium/discount']],
     lines: ['Rialzo', 'Ribasso'], colors: () => [OV.up, OV.down] },
   CRT: { def: [0, 1, 0, 1], flags: [[0, 'M2: 2 candele'], [1, 'M3: 3 candele, con conferma'], [2, 'MM: range di 3 candele'], [3, 'IB: inside bar']],
+    lines: ['Rialzo', 'Ribasso'], colors: () => [OV.up, OV.down] },
+  OBS: { fields: ['Candele di fila', 'Variazione minima %'], def: [5, 0, 0], ints: [0], zero: [1], flags: [[2, 'Zona: tutta la candela (da minimo a massimo)']],
+    lines: ['Rialzo', 'Ribasso'], colors: () => [OV.up, OV.down] },
+  FIG: { fields: ['Pivot (testa e spalle)', 'Spalle entro ATR ×'], def: [5, 1, 1, 1, 1, 1], ints: [0],
+    flags: [[2, 'E: engulfing'], [3, 'SM/SS: stella del mattino e della sera'], [4, '3S/3C: tre soldati bianchi, tre corvi neri'], [5, 'T&S: testa e spalle']],
     lines: ['Rialzo', 'Ribasso'], colors: () => [OV.up, OV.down] },
   VP: { fields: ['Righe', 'Area di valore %', 'Larghezza %', 'Giorni'], def: [24, 70, 30, 5], lines: ['Acquisti', 'Vendite', 'POC'], int: true,
     colors: () => [OV.up, OV.down, OV.accent] },
@@ -131,7 +147,7 @@ function indConf (name) {
 function indOptions (name) {
   if (!SETTINGS[name] || SETTINGS[name].own) return { name }
   const { params, colors, width } = indConf(name)
-  return { name, ...(params && { calcParams: params }), styles: { lines: colors.map(color => ({ color, size: width })) } }
+  return { name, ...(params && { calcParams: params }), ...(colors.length && { styles: { lines: colors.map(color => ({ color, size: width })) } }) }
 }
 function setIndConf (name, change) {
   state.indSet = { ...state.indSet, [name]: { ...state.indSet?.[name], ...change } }  // only what the user changed: default colours keep following the theme
@@ -144,7 +160,7 @@ function indEditor (name) {
   if (s.own) return head + s.own() + foot
   const { params, colors, width } = indConf(name)
   const color = i => `<input type="color" data-c="${i}" value="${colors[i] || lineColors()[i % LIB_COLORS.length]}" aria-label="Colore ${i + 1}">`
-  const num = (i, title) => `<label class="prm">${title}<input type="number" data-p="${i}" value="${params[i]}" min="${whole(s, i) ? 1 : 0.1}" step="${whole(s, i) ? 1 : 'any'}"></label>`
+  const num = (i, title) => `<label class="prm">${title}<input type="number" data-p="${i}" value="${params[i]}" min="${whole(s, i) ? 1 : s.zero?.includes(i) ? 0 : 0.1}" step="${whole(s, i) ? 1 : 'any'}"></label>`
   let body = ''
   if (s.list) body = '<h3>Linee</h3>' + params.map((p, i) => `<div class="prm">${color(i)}${num(i, s.list)}${
     params.length > 1 ? `<button class="ib star" data-del="${i}" aria-label="Togli la linea ${i + 1}">×</button>` : ''}</div>`).join('') +
@@ -162,29 +178,36 @@ function applyOwn () {  // FVG and LIV read their settings from EXTRA (indicator
   EXTRA.hide = [...(L.hide || []), ...OPT_SESSIONS.filter(k => !(L.show || []).includes(k))]
 }
 function fvgEditor () {
-  const [up, down] = EXTRA.fvgColors || [OV.up, OV.down]
+  const [up, down] = EXTRA.fvgColors || fvgDefault()
   return '<h3>Colori</h3>' + [up, down].map((c, i) => `<label class="prm"><input type="color" data-fc="${i}" value="${c}">${['Rialzo', 'Ribasso'][i]}</label>`).join('')
 }
 // Session hours in each city's own clock; a session may end after midnight
 const sessionsNow = () => SESSIONS.map(([n, zone, from, to]) => [n, zone, ...(state.indSet.LIV?.hours?.[n] || [from, to])])
-const OPT_SESSIONS = SESSIONS.filter(x => x[4]).map(x => x[0])  // off until switched on: kept in LIV.show, the others in LIV.hide
+// off until switched on: kept in LIV.show, the others in LIV.hide. Opening ranges and ADR too (§11.2, §11.4)
+const OPT_SESSIONS = [...SESSIONS.filter(x => x[4]).map(x => x[0]), ...OPENINGS.map(x => x[0]), 'adr']
+const orMinutes = () => state.indSet.LIV?.orMin || 30
 function livEditor () {
   const on = k => !EXTRA.hide.includes(k)
-  return '<h3>Livelli</h3>' + [['day', 'Ieri: massimo e minimo'], ['open', 'Apertura del giorno'], ['week', 'Settimana scorsa']].map(([k, l]) => checkItem('data-lv', k, l, on(k))).join('') +
+  return '<h3>Livelli</h3>' + [['day', 'Ieri: massimo e minimo'], ['open', 'Apertura del giorno'], ['week', 'Settimana scorsa'], ['adr', 'ADR: range medio di 14 giorni']].map(([k, l]) => checkItem('data-lv', k, l, on(k))).join('') +
+    '<h3>Opening range</h3>' + [['OR Londra', 'Londra, dalle 08:00'], ['OR NY', 'New York, dalle 09:30']].map(([k, l]) => checkItem('data-lv', k, l, on(k))).join('') +
+    '<div class="seg wrap">' + [15, 30].map(m => `<button data-orm="${m}" aria-pressed="${m === orMinutes()}">${m} minuti</button>`).join('') + '</div>' +
     '<h3>Sessioni · ora della città</h3>' + sessionsNow().map(([n, , from, to]) => `<div class="row">${checkItem('data-lv', n, n, on(n))}` +
       `<input type="time" data-lt="${n}:0" value="${from}" aria-label="${n}: inizio"><input type="time" data-lt="${n}:1" value="${to}" aria-label="${n}: fine"></div>`).join('')
 }
 function setOwn (name, change) { state.indSet = { ...state.indSet, [name]: { ...state.indSet[name], ...change } }; applyOwn(); redraw(name); save() }
 $('#indPop').oninput = e => {
-  const t = e.target, name = indEdit; if (!name) return
-  if (t.dataset.fc) { const colors = [...(EXTRA.fvgColors || [OV.up, OV.down])]; colors[+t.dataset.fc] = t.value; return setOwn('FVG', { colors }) }
+  const t = e.target, name = indEdit
+  if (t.id === 'indQ') { indQ = t.value; renderInd(); const n = $('#indQ'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); return }
+  if (!name) return
+  if (t.dataset.fc) { const colors = [...(EXTRA.fvgColors || fvgDefault())]; colors[+t.dataset.fc] = t.value; return setOwn('FVG', { colors }) }
   if (t.dataset.lt && t.value) {
     const [n, i] = t.dataset.lt.split(':'), hours = { ...state.indSet.LIV?.hours }
     hours[n] = sessionsNow().find(x => x[0] === n).slice(2); hours[n][+i] = t.value
     setOwn('LIV', { hours }); return refreshExtras()
   }
   if (t.dataset.c) { const colors = [...indConf(name).colors]; colors[+t.dataset.c] = t.value; setIndConf(name, { colors }) }
-  if (t.dataset.p && +t.value > 0) { const i = +t.dataset.p, params = [...indConf(name).params]; params[i] = whole(SETTINGS[name], i) ? Math.max(1, Math.round(+t.value)) : +t.value; setIndConf(name, { params }) }
+  if (t.dataset.p && t.value !== '' && (+t.value > 0 || +t.value === 0 && SETTINGS[name].zero?.includes(+t.dataset.p))) {  // zero: a value that may be 0 (off)
+    const i = +t.dataset.p, params = [...indConf(name).params]; params[i] = whole(SETTINGS[name], i) ? Math.max(1, Math.round(+t.value)) : +t.value; setIndConf(name, { params }) }
 }
 
 function applyIndicator (name, on) {
@@ -193,7 +216,7 @@ function applyIndicator (name, on) {
   main ? chart.createIndicator({ ...indOptions(name), paneId: 'candle_pane' }, true) : chart.createIndicator(indOptions(name))
 }
 $('#indPop').onclick = e => {
-  const ed = e.target.closest('[data-set], [data-back], [data-add], [data-del], [data-w], [data-reset], [data-lv], [data-fl]')
+  const ed = e.target.closest('[data-set], [data-back], [data-add], [data-del], [data-w], [data-reset], [data-lv], [data-fl], [data-orm]')
   if (ed) {
     const d = ed.dataset, name = indEdit, c = name && indConf(name), own = state.indSet[name]?.colors  // own: colours picked by the user
     if (d.set) indEdit = d.set
@@ -203,13 +226,11 @@ $('#indPop').onclick = e => {
     else if (d.w) setIndConf(name, { width: +d.w })
     else if (d.fl) setIndConf(name, { params: c.params.map((p, i) => i === +d.fl ? +!p : p) })
     else if (d.lv) { const k = OPT_SESSIONS.includes(d.lv) ? 'show' : 'hide', list = state.indSet.LIV?.[k] || []; setOwn('LIV', { [k]: list.includes(d.lv) ? list.filter(x => x !== d.lv) : [...list, d.lv] }) }
+    else if (d.orm) { setOwn('LIV', { orMin: +d.orm }); refreshExtras() }
     else if ('reset' in d && SETTINGS[name].own) { delete state.indSet[name]; applyOwn(); redraw(name); save(); refreshExtras() }
     else if ('reset' in d) { delete state.indSet[name]; const cs = indConf(name).colors; chart.overrideIndicator({ ...indOptions(name), styles: { lines: lineColors().map((color, i) => ({ color: cs[i] || color, size: 1 })) } }); save() }
     return renderControls()
   }
-  if (e.target.closest('[data-cmp-x]')) return setCmp(null)
-  if (e.target.closest('[data-cmp]')) return app.openPalette('cmp', window)
-  if (e.target.closest('[data-lg]')) { const w = SIDE ? parent : window; w.state.legend = !legendOn(); w.theme(); w.save(); renderControls(); return $('#indPop [data-lg]').focus() }
   const f = e.target.closest('[data-f]')
   if (f) {
     const k = f.dataset.f
@@ -224,6 +245,14 @@ $('#indPop').onclick = e => {
   renderControls(); $(`#indPop [data-i="${name}"]`).focus()  // shows or hides its settings button and the FVG row
   if (on && EXTRAS.includes(name)) refreshExtras()
 }
+// In the search: Enter switches the first one found, Esc closes (the page's keys skip text fields)
+$('#indPop').onkeydown = e => {
+  if (e.target.id !== 'indQ') return
+  if (e.key === 'Enter') $('#indPop [data-i]')?.click()
+  if (e.key === 'Escape') { closePops(); $('#indBtn').focus() }
+}
+// Legend top left: in the View menu, one choice for both charts
+$('#legendBtn').onclick = () => { const w = SIDE ? parent : window; w.state.legend = !legendOn(); w.theme(); w.save(); renderControls() }
 
 // Gaps and levels need other timeframes: fetched apart from the chart and kept per symbol.
 // A timeframe is fetched again only once one of its candles has closed, and only the bars missing.
@@ -348,7 +377,9 @@ async function refreshExtras () {
       EXTRA.pivots = pivotLevels(d1, dayDone)
       // the cached 5m candle may be older than the live price: an open session keeps the high/low tick() saw
       const seen = Object.fromEntries(EXTRA.levels.map(l => [l.label + l.t, l.value]))
-      EXTRA.levels = [...priorLevels(d1, dayDone),...(m5.length ? sessionLevels(m5, source === 'mt5' ? brokerOffset(m5) : 0, Date.now(), sessionsNow()) : [])]
+      const off = m5.length && source === 'mt5' ? brokerOffset(m5) : 0
+      EXTRA.levels = [...priorLevels(d1, dayDone), ...adrLevels(d1, dayDone),
+        ...(m5.length ? [...sessionLevels(m5, off, Date.now(), sessionsNow()), ...openingRanges(m5, off, Date.now(), orMinutes())] : [])]
         .map(l => l.end > Date.now() && (l.label + l.t) in seen ? { ...l, value: (l.dir > 0 ? Math.max : Math.min)(l.value, seen[l.label + l.t]) } : l)
     }
     if (on('VP')) {

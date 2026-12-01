@@ -255,17 +255,17 @@ function foldDock () {
   a.oncancel = () => { el.style.overflow = el.style.pointerEvents = '' }
 }
 function renderFly () {
-  $('#fly').innerHTML = GROUPS.map(([title, list]) => `<section><h3>${title}</h3>` + list.map(([t, label, d]) => { const fav = state.favs.includes(t); return `<div class="row">
+  $('#fly').innerHTML = '<div class="cols">' + GROUPS.map(([title, list]) => `<section><h3>${title}</h3>` + list.map(([t, label, d]) => { const fav = state.favs.includes(t); return `<div class="row">
     <button class="item" role="menuitem" data-t="${t}" aria-current="${t === tool}">${svg(d)}${label}</button>
-    <button class="ib star" data-fav="${t}" aria-pressed="${fav}" aria-label="${fav ? 'Togli dai preferiti' : 'Metti nei preferiti'}: ${label}">${star}</button></div>` }).join('') + '</section>').join('')
+    <button class="ib star" data-fav="${t}" aria-pressed="${fav}" aria-label="${fav ? 'Togli dai preferiti' : 'Metti nei preferiti'}: ${label}">${star}</button></div>` }).join('') + '</section>').join('') + '</div>'
 }
 function toggleFly () {
   const fly = $('#fly'), open = !fly.classList.contains('open')
   closePops(); if (!open) return
   renderFly()
-  const r = $('#tools').getBoundingClientRect()
-  fly.style.left = r.right + 12 + 'px'
-  fly.style.top = Math.max(12, Math.min(r.top, innerHeight - fly.offsetHeight - 12)) + 'px'
+  const top = $('#bar').getBoundingClientRect().bottom + 8  // below the top bar: symbol and price stay in sight
+  fly.style.left = $('#tools').getBoundingClientRect().right + 12 + 'px'
+  fly.style.top = top + 'px'; fly.style.maxHeight = innerHeight - top - 12 + 'px'
   fly.classList.add('open'); renderDock()
 }
 // Every drawing of this symbol locked or unlocked at once (each keeps it, as its own lock); one undo takes it back
@@ -300,15 +300,15 @@ $('#fly').onclick = e => {
 }
 
 // Popovers
-const pops = [['#tfBtn', '#tfPop'], ['#indBtn', '#indPop'], ['#typeBtn', '#typePop'], ['#infoBtn', '#infoPop'], ['#fileBtn', '#filePop']]
+const pops = [['#tfBtn', '#tfPop'], ['#indBtn', '#indPop'], ['#typeBtn', '#typePop'], ['#infoBtn', '#infoPop'], ['#fileBtn', '#filePop'], ['#viewBtn', '#viewPop']]
 function closePops () {
   pops.forEach(([b, p]) => { $(p).classList.remove('open'); $(b).setAttribute('aria-expanded', false) })
   if ($('#fly').classList.contains('open')) { $('#fly').classList.remove('open'); renderDock() }
-  if (indEdit) { indEdit = null; renderControls() }  // the indicator menu opens on its list again
+  if (indEdit || indQ) { indEdit = null; indQ = ''; renderInd() }  // the indicator menu opens on its whole list again
 }
 pops.forEach(([b, p]) => $(b).addEventListener('click', e => {
   const open = !$(p).classList.contains('open'); closePops()
-  if (open) { $(p).classList.add('open'); $(b).setAttribute('aria-expanded', true) }
+  if (open) { $(p).classList.add('open'); $(b).setAttribute('aria-expanded', true); $(p).querySelector('.find')?.focus() }
   e.stopPropagation()
 }))
 // composedPath: a menu may redraw itself on click, detaching the target before this runs
@@ -369,9 +369,10 @@ $('#drawFile').onchange = async e => {
   persistSoon()
   say(`Importati ${good.length} disegni` + (good.length < list.length ? ` (${list.length - good.length} scartati)` : '') + ' · Ctrl Z per toglierli')
 }
+$('#viewPop').onclick = e => { if (e.target.closest('.item')) closePops() }  // after the item's own click
 $('#filePop').onclick = e => {
-  const f = e.target.closest('[data-f]')?.dataset.f; if (!f) return
-  closePops()
+  if (!e.target.closest('.item')) return
+  closePops(); const f = e.target.closest('[data-f]')?.dataset.f; if (!f) return  // trace and TradingView link: their own click
   ;({ photo, csv: saveCsv, out: saveDrawings, in: () => $('#drawFile').click() })[f]()
 }
 // Lock: the chart stops panning and zooming (drawings still move), e.g. to keep it matched with a picture to trace. Not saved
@@ -505,4 +506,7 @@ async function copyTv (url) {
 }
 $('#tvBtn').onclick = () => { const d = $('#tvDlg'); d.returnValue = ''; d.showModal() }
 $('#tvDlg').onclose = () => { const u = $('#tvIn').value.trim(); if ($('#tvDlg').returnValue === 'go' && u) copyTv(u) }
-$('#tvDlg').onclick = e => { if (e.target === e.currentTarget) e.currentTarget.close() }  // click on the backdrop
+$('#tvDlg').onclick = $('#keysDlg').onclick = e => { if (e.target === e.currentTarget) e.currentTarget.close() }  // click on the backdrop
+// Keyboard shortcuts, alone: "?" or the Info menu
+const openKeys = () => { closePops(); $('#keysDlg').showModal() }
+$('#keysOpen').onclick = openKeys

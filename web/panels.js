@@ -58,7 +58,7 @@ function wlSync () {
   }).catch(() => {})
 }
 // The watchlist and the account take room on the right: the top bar may have to fold (fitBar)
-function roomRight (cls, on) { if (document.body.classList.contains(cls) !== on) { document.body.classList.toggle(cls, on); fitBar() } }
+function roomRight (cls, on) { if (document.body.classList.contains(cls) !== on) { document.body.classList.toggle(cls, on); narrow() } }
 function renderWl () {
   roomRight('wl', !!state.wlOpen); $('#wlBtn').setAttribute('aria-pressed', !!state.wlOpen)
   const open = key(), x = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>'
@@ -374,8 +374,13 @@ $('#acList').onclick = e => {
 // --- Second chart, right of this one (see SIDE). Kept per sheet
 // Narrow layout (menu at the bottom, sheets on top) when the chart is too narrow for the top bar and the menu side by side
 function narrow () {
-  const on = innerWidth <= (SIDE ? 900 : 720) || !!state.split
-  if (on !== document.body.classList.contains('narrow')) { document.body.classList.toggle('narrow', on); theme() }  // theme: legends move
+  const b = document.body.classList, was = b.contains('narrow')
+  let on = innerWidth <= (SIDE ? 900 : 720) || !!state.split
+  if (!on) {  // or the menu would cover the top bar (timeframes included): measured with the wide layout
+    b.remove('narrow'); $('#bar').classList.remove('tight1', 'tight2')
+    on = $('#bar').getBoundingClientRect().right + 8 > $('#menu').getBoundingClientRect().left
+  }
+  b.toggle('narrow', on); if (on !== was) theme()  // theme: legends move
   fitBar()
 }
 // The top bar never scrolls: when it does not fit, it drops the source tag, then shows the timeframes in the menu only
@@ -494,7 +499,7 @@ document.addEventListener('keydown', e => flipMagnet(e.key === 'Control' && !e.t
 document.addEventListener('keyup', e => { if (e.key === 'Control') flipMagnet(false) })
 addEventListener('blur', () => flipMagnet(false))
 document.addEventListener('keydown', e => {
-  if (palette.open || $('#replayDlg').open || $('#ordDlg').open || $('#tvDlg').open) return
+  if (palette.open || $('#replayDlg').open || $('#ordDlg').open || $('#tvDlg').open || $('#keysDlg').open) return
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { app.openPalette(); return e.preventDefault() }
   if (e.target.closest?.('input')) return  // "/" and the letters below are typed in a field (lots, SL/TP, settings)
   if (e.key === '/') { app.openPalette(); return e.preventDefault() }
@@ -507,6 +512,7 @@ document.addEventListener('keydown', e => {
   if (e.altKey && !e.ctrlKey && e.code === 'KeyA') { alertHere(); return e.preventDefault() }
   if (e.altKey && !e.ctrlKey && e.code === 'KeyR') { chart.scrollToRealTime(); return e.preventDefault() }
   if (e.ctrlKey || e.metaKey || e.altKey) return
+  if (e.key === '?') return openKeys()
   if (e.key.startsWith('Arrow') && nudge(e.key, e.shiftKey)) return e.preventDefault()
   const fav = /^\d$/.test(e.key) && state.favs[(+e.key + 9) % 10]  // 1 = first, 0 = tenth
   if (fav) setTool(fav)
@@ -514,7 +520,10 @@ document.addEventListener('keydown', e => {
   if (e.key.toLowerCase() === 'm') nextMagnet()
   if (e.key.toLowerCase() === 'd') toggleFly()
   if ((e.key === 'Delete' || e.key === 'Backspace') && selected) chart.removeOverlay({ id: selected })
-  if (e.key === 'Escape') { closePops(); setTool('cursor'); setClean(false) }
+  if (e.key === 'Escape') {
+    const from = pops.find(([, p]) => $(p).classList.contains('open'))?.[0]  // the menu's button gets the focus back
+    closePops(); setTool('cursor'); setClean(false); if (from) $(from).focus()
+  }
   if (e.key.toLowerCase() === 'h') setClean(!document.body.classList.contains('clean'))
   if (e.key.toLowerCase() === 'f') app.fullscreen()
   if (e.key.toLowerCase() === 'p') photo()

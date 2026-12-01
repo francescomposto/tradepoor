@@ -129,7 +129,7 @@ async function mt5First () {
     if (!curTab()) state.tab = state.tabs[0].id
     if (!state.vpDefault) { state.tabs.forEach(t => t.view.indicators.includes('VP') || t.view.indicators.push('VP')); state.vpDefault = true }  // on by default, once: switching it off stays off
     Object.assign(state, clone(curTab().view))
-    $('#mt5Info').hidden = $('#acBtn').parentElement.hidden = !hasMt5; $('#tvBtn').parentElement.hidden = !hasServer
+    $('#mt5Info').hidden = $('#acBtn').parentElement.hidden = !hasMt5; $('#tvBtn').hidden = !hasServer
   }
   applyOwn(); theme(); setAxis(state.axis)
   chart.setStyles({ candle: { type: candleType(state.last.type) } })
@@ -139,3 +139,5 @@ async function mt5First () {
 })()
 addEventListener('resize', () => { narrow(); chart.resize() })
 narrow()
+// the bar grows when the price arrives, the menu when MT5 shows its button: check the room again (next frame, no resize loop)
+const roomCheck = new ResizeObserver(() => requestAnimationFrame(narrow)); roomCheck.observe($('#bar')); roomCheck.observe($('#menu'))

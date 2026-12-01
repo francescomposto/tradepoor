@@ -9,6 +9,10 @@ const SESSIONS = [['Sydney', 'Australia/Sydney', '08:00', '17:00', true], ['Asia
 // filled by index.html, drawn by the indicators below. fvgColors: [up, down] or null (theme); hide: level groups not drawn
 // cmp: { name, bars } of the compared symbol, or null
 const EXTRA = { fvg: [], levels: [], pivots: [], vpBars: [], trg: [], fvgColors: null, hide: [], cmp: null, pos: [] }
+// FVG colours when none chosen (Francesco 30/11/2026): rising blue (the theme accent), falling red (the falling candles)
+const fvgDefault = () => [OV.accent, OV.down]
+// Legend with the name only: for indicators whose numbers are switches or inner settings, meaningless there
+const NO_PARAMS = () => ({ calcParamsText: '' })
 
 // Gaps still valid in a list of closed bars (oldest first), on the bars' own timeframe.
 // Bullish gap: bar i low above bar i-2 high. Bearish: bar i high below bar i-2 low.
@@ -72,24 +76,70 @@ function sessionLevels (bars, off, now, sessions = SESSIONS) {
   return out
 }
 
-// VWAP that starts again every day (day of the data source's clock)
-function vwap (bars, daily = true) {  // daily false: one run from the first bar (anchored VWAP)
-  let day = null, pv = 0, v = 0
+// Opening ranges (§11.2): high and low of the 5m bars in the first `minutes` after London's and New York's open,
+// the latest of each, through sessionLevels (live while forming). kind 'or', group = the name
+const OPENINGS = [['OR Londra', 'Europe/London', '08:00'], ['OR NY', 'America/New_York', '09:30']]
+function openingRanges (bars, off, now, minutes) {
+  const plus = hm => { const [h, m] = hm.split(':').map(Number), t = h * 60 + m + minutes; return String(Math.floor(t / 60) % 24).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0') }
+  return sessionLevels(bars, off, now, OPENINGS.map(([name, zone, from]) => [name, zone, from, plus(from)])).map(l => ({ ...l, kind: 'or' }))
+}
+
+// VWAP that starts again every day (day of the data source's clock). Bands (docs/SMC.md §11.1): VWAP ± m·σ, σ the
+// volume-weighted standard deviation of the typical price since the day's start; m 0 = that band off
+function vwap (bars, daily = true, m1 = 0, m2 = 0) {  // daily false: one run from the first bar (anchored VWAP)
+  let day = null, pv = 0, pv2 = 0, v = 0
   return bars.map(b => {
-    const d = daily ? Math.floor(b.timestamp / 864e5) : 0
-    if (d !== day) { day = d; pv = 0; v = 0 }
-    pv += (b.high + b.low + b.close) / 3 * (b.volume || 0); v += b.volume || 0
-    return { vwap: v ? pv / v : undefined }
+    const d = daily ? Math.floor(b.timestamp / 864e5) : 0, tp = (b.high + b.low + b.close) / 3, vol = b.volume || 0
+    if (d !== day) { day = d; pv = 0; pv2 = 0; v = 0 }
+    pv += tp * vol; pv2 += tp * tp * vol; v += vol
+    if (!v) return { vwap: undefined }
+    const w = pv / v, sd = Math.sqrt(Math.max(0, pv2 / v - w * w))
+    return { vwap: w, ...(m1 && { u1: w + m1 * sd, l1: w - m1 * sd }), ...(m2 && { u2: w + m2 * sd, l2: w - m2 * sd }) }
   })
 }
 
-// Classic floor pivots of today, from yesterday's daily bar (the newest bar is today's, still forming).
+// Pivots of today, from yesterday's daily bar (the newest bar is today's, still forming). set: 0 classic floor,
+// 1 Fibonacci, 2 Camarilla (§11.3); P has none (drawn when any set is on).
 // done: the newest bar has ended (market closed): the pivots of the next day, drawn from that bar
 function pivotLevels (d1, done = false) {
   if (d1.length < (done ? 1 : 2)) return []
-  const { high: H, low: L, close: C } = d1.at(done ? -1 : -2), P = (H + L + C) / 3, t = d1.at(-1).timestamp
-  return [['R3', H + 2 * (P - L)], ['R2', P + H - L], ['R1', 2 * P - L], ['P', P], ['S1', 2 * P - H], ['S2', P - H + L], ['S3', L - 2 * (H - P)]]
-    .map(([label, value]) => ({ label, value, t, kind: 'pivot' }))
+  const { high: H, low: L, close: C } = d1.at(done ? -1 : -2), P = (H + L + C) / 3, t = d1.at(-1).timestamp, R = H - L
+  const lv = (set, pre, list) => list.map(([label, value]) => ({ label: pre + label, value, t, kind: 'pivot', set }))
+  return [{ label: 'P', value: P, t, kind: 'pivot' },
+    ...lv(0, '', [['R3', H + 2 * (P - L)], ['R2', P + H - L], ['R1', 2 * P - L], ['S1', 2 * P - H], ['S2', P - H + L], ['S3', L - 2 * (H - P)]]),
+    ...lv(1, 'Fib ', [1, 2, 3].flatMap(k => [['R' + k, P + [0.382, 0.618, 1][k - 1] * R], ['S' + k, P - [0.382, 0.618, 1][k - 1] * R]])),
+    ...lv(2, 'Cam ', [1, 2, 3, 4].flatMap(k => [['R' + k, C + 1.1 * R / [12, 6, 4, 2][k - 1]], ['S' + k, C - 1.1 * R / [12, 6, 4, 2][k - 1]]]))]
+}
+
+// Average daily range (§11.4): mean of high − low over the n closed days before today; levels today's low + ADR and
+// today's high − ADR. None with the market closed (done) or fewer than n days
+function adrLevels (d1, done = false, n = 14) {
+  if (done || d1.length < n + 1) return []
+  const today = d1.at(-1), adr = d1.slice(-n - 1, -1).reduce((s, b) => s + b.high - b.low, 0) / n
+  return [{ label: 'ADR max', value: today.low + adr, t: today.timestamp, kind: 'adr' },
+    { label: 'ADR min', value: today.high - adr, t: today.timestamp, kind: 'adr' }]
+}
+
+// Relative volume at time (§11.5): the bar's volume (cum 1: its day's volume up to it) over the average of the same
+// offset from the day's start on the n days before that have bars; a day without that offset: the last bar before it
+function rvol (bars, n = 10, cum = 1) {
+  const days = [], byDay = new Map()  // per day: offsets and values, in time order
+  return bars.map(b => {
+    const d = Math.floor(b.timestamp / 864e5), off = b.timestamp - d * 864e5
+    let day = byDay.get(d)
+    if (!day) { day = { k: days.length, offs: [], vals: [], sum: 0 }; byDay.set(d, day); days.push(day) }
+    day.sum += b.volume || 0
+    const val = cum ? day.sum : b.volume || 0, k = day.k
+    day.offs.push(off); day.vals.push(val)
+    if (k < n) return {}
+    let total = 0
+    for (const p of days.slice(k - n, k)) {
+      let lo = 0, hi = p.offs.length  // last offset <= off
+      while (lo < hi) { const m = (lo + hi) >> 1; p.offs[m] <= off ? lo = m + 1 : hi = m }
+      total += lo ? p.vals[lo - 1] : 0
+    }
+    return total ? { rvol: val / (total / n) } : {}
+  })
 }
 
 // Average true range, Wilder's smoothing: undefined for the first n-1 bars, then the average of n, then smoothed
@@ -318,7 +368,7 @@ function bbands (bars, n, mult) {
   })
 }
 
-if (typeof module !== 'undefined') module.exports = { findGaps, dayProfiles, rangeProfile, priorLevels, zoneTime, sessionLevels, vwap, pivotLevels, atr, ema, macd, psar, supertrend, keltner, donchian, ichimoku, heikinAshi,
+if (typeof module !== 'undefined') module.exports = { findGaps, dayProfiles, rangeProfile, priorLevels, zoneTime, sessionLevels, openingRanges, vwap, pivotLevels, adrLevels, rvol, atr, ema, macd, psar, supertrend, keltner, donchian, ichimoku, heikinAshi,
   stoch, stddev, rsi, stochRsi, mfi, cmf, aroon, trix, hma, vwma, bbands }
 
 // --- Chart ----------------------------------------------------------------------------
@@ -326,11 +376,13 @@ if (typeof klinecharts !== 'undefined') {
   const FONT = '10px Azeret Mono, Consolas, monospace'
   // Right-aligned at x, on a plate so candles and zones do not hide it. The words are in the text colour (a red or
   // green word on a tinted zone was unreadable); the colour of the level or zone is the small bar on the left
-  const label = (ctx, text, x, y, color) => {
-    ctx.font = FONT; x -= OV.pad || 0  // OV.pad: room for the price scale while it shows
-    const w = ctx.measureText(text).width + 13
+  // left: x is the left edge instead (a name inside a zone, away from the price scale)
+  const label = (ctx, text, x, y, color, left = false) => {
+    ctx.font = FONT
+    const w = ctx.measureText(text).width + (left ? 17 : 13)  // left: a square mark, not a bar
+    x = left ? x + w : x - (OV.pad || 0)  // OV.pad: room for the price scale while it shows
     ctx.fillStyle = OV.card; ctx.beginPath(); ctx.roundRect(x - w, y - 7, w, 14, 4); ctx.fill()
-    ctx.fillStyle = color; ctx.fillRect(x - w + 4, y - 4, 2, 8)
+    ctx.fillStyle = color; ctx.fillRect(x - w + 4, y - (left ? 3 : 4), left ? 6 : 2, left ? 6 : 8)
     ctx.fillStyle = OV.fg; ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText(text, x - 4, y)
   }
   const tfName = k => /[sm]$/.test(k) ? k : k.toUpperCase()
@@ -348,32 +400,33 @@ if (typeof klinecharts !== 'undefined') {
       for (const g of EXTRA.fvg) {
         const x = xOf(xAxis, g.t), y1 = yAxis.convertToPixel(g.top), y2 = yAxis.convertToPixel(g.bottom)
         if (x >= right || Math.max(y1, y2) < 0 || Math.min(y1, y2) > bounding.height) continue
-        const [up, down] = EXTRA.fvgColors || [OV.up, OV.down]
+        const [up, down] = EXTRA.fvgColors || fvgDefault()
         boxes.push({ g, x, top: Math.min(y1, y2), h: Math.max(Math.abs(y2 - y1), 1), y: (y1 + y2) / 2, color: g.dir > 0 ? up : down })
       }
-      // zLevel -1 paints boxes under the candles; the labels go on top of everything
-      const under = ctx.globalCompositeOperation
-      ctx.globalCompositeOperation = 'source-over'
-      // One label per run of zones of a side closer than a label's height: "▲ 1m 5m" instead of a column of "▲ 1m"
-      const runs = []
-      for (const dir of [1, -1]) {
-        let run = null
-        for (const b of boxes.filter(b => b.g.dir === dir).sort((p, q) => p.y - q.y)) {
-          if (run && b.y - run.last < 15) { run.tfs.add(b.g.tf); run.last = b.y } else runs.push(run = { dir, color: b.color, tfs: new Set([b.g.tf]), first: b.y, last: b.y })
-        }
-      }
-      for (const r of stack(runs.map(r => ({ ...r, y: (r.first + r.last) / 2 })))) {
-        label(ctx, (r.dir > 0 ? '▲ ' : '▼ ') + FVG_TFS.filter(k => r.tfs.has(k)).map(tfName).join(' '), right - 4, r.y, r.color)
-      }
-      ctx.globalCompositeOperation = under
       for (const dir of [1, -1]) {  // one fill per side: zones lying on each other do not add up to a wall of colour
         const side = boxes.filter(b => b.g.dir === dir); if (!side.length) continue
+        // Francesco 30/11/2026: the whole zone well visible until a close passes its far edge (was 12%, hard to see)
         ctx.beginPath(); for (const b of side) ctx.rect(b.x, b.top, right - b.x, b.h)
-        ctx.fillStyle = side[0].color + '12'; ctx.fill()  // faint: a big zone of a higher timeframe can cover most of the chart
-        ctx.beginPath()  // thin edges keep each zone readable over the faint fill
-        for (const b of side) for (const y of [b.top, b.top + b.h]) { const py = Math.round(y) + .5; ctx.moveTo(b.x, py); ctx.lineTo(right, py) }
-        ctx.strokeStyle = side[0].color + '59'; ctx.lineWidth = 1; ctx.stroke()
+        ctx.fillStyle = side[0].color + '38'; ctx.fill()
+        ctx.beginPath()  // edges, the left one too, keep each zone readable over the fill
+        for (const b of side) {
+          const x = Math.round(b.x) + .5, y1 = Math.round(b.top) + .5, y2 = Math.round(b.top + b.h) + .5
+          ctx.moveTo(right, y1); ctx.lineTo(x, y1); ctx.lineTo(x, y2); ctx.lineTo(right, y2)
+        }
+        ctx.strokeStyle = side[0].color + '99'; ctx.lineWidth = 1; ctx.stroke()
       }
+      // Francesco 30/11/2026: the name inside the zone where it starts ("▲ FVG 5m", mark in the zone's colour), none on the right.
+      // zLevel -1 paints the zones under the candles; the names go on top. A zone goes when a close passes its far edge
+      // A name that would cover another is left out (its zone stays); higher timeframes first. 48 px: clear of the tool bar
+      const under = ctx.globalCompositeOperation, taken = []
+      ctx.globalCompositeOperation = 'source-over'; ctx.font = FONT
+      for (const b of boxes.sort((p, q) => MS[q.g.tf] - MS[p.g.tf] || p.x - q.x)) {
+        const text = `${b.g.dir > 0 ? '▲' : '▼'} FVG ${tfName(b.g.tf)}`, x = Math.max(b.x + 4, 48), y = Math.min(Math.max(b.y, 8), bounding.height - 8)
+        const w = ctx.measureText(text).width + 17
+        if (taken.some(r => x < r.x + r.w + 4 && r.x < x + w + 4 && Math.abs(r.y - y) < 16)) continue
+        taken.push({ x, y, w }); label(ctx, text, x, y, b.color, true)
+      }
+      ctx.globalCompositeOperation = under
       return true
     },
   })
@@ -421,14 +474,17 @@ if (typeof klinecharts !== 'undefined') {
     for (const l of stack(labels)) label(ctx, l.text, right - 4, l.y, l.color)
     return true
   }
-  const LOOK = { day: () => [OV.accent, []], open: () => [OV.accent, [2, 3]], week: () => [OV.fg + 'b3', []], session: () => [OV.fg + '80', [4, 4]] }
+  const LOOK = { day: () => [OV.accent, []], open: () => [OV.accent, [2, 3]], week: () => [OV.fg + 'b3', []], session: () => [OV.fg + '80', [4, 4]],
+    or: () => [OV.accent, [6, 3]], adr: () => [OV.fg + 'b3', [1, 3]] }
   klinecharts.registerIndicator({
     name: 'LIV', shortName: 'Livelli', figures: [], calc: blank,
     draw: drawLevels(() => EXTRA.levels.filter(l => !EXTRA.hide.includes(l.group || l.kind)), l => LOOK[l.kind]()),
   })
+  // calcParams: classic, Fibonacci, Camarilla on/off (1/0); P when any is on. R red, S green, dashes per set
   klinecharts.registerIndicator({
-    name: 'PIV', shortName: 'Pivot', figures: [], calc: blank,
-    draw: drawLevels(() => EXTRA.pivots, l => [{ P: OV.accent, R: OV.down, S: OV.up }[l.label[0]], l.label === 'P' ? [] : [4, 4]]),
+    name: 'PIV', shortName: 'Pivot', calcParams: [1, 0, 0], createTooltipDataSource: NO_PARAMS, figures: [], calc: blank,
+    draw: args => drawLevels(() => EXTRA.pivots.filter(l => l.set === undefined ? args.indicator.calcParams.some(Boolean) : args.indicator.calcParams[l.set]),
+      l => [l.label === 'P' ? OV.accent : { R: OV.down, S: OV.up }[l.label.at(-2)], [[4, 4], [2, 3], [8, 3]][l.set] || []])(args),
   })
   // Open positions of the chart's symbol (MT5 account panel): entry, stop loss and take profit across the whole pane
   klinecharts.registerIndicator({
@@ -477,7 +533,7 @@ if (typeof klinecharts !== 'undefined') {
   // Volume profile: one histogram per day, from the day's first bar to the right; value area stronger, POC line
   let vpMemo = {}
   klinecharts.registerIndicator({
-    name: 'VP', shortName: 'Volume profile', zLevel: -1, calcParams: [24, 70, 30, 5], figures: [], calc: blank,
+    name: 'VP', shortName: 'Volume profile', zLevel: -1, calcParams: [24, 70, 30, 5], createTooltipDataSource: NO_PARAMS, figures: [], calc: blank,
     draw ({ ctx, bounding, xAxis, yAxis, indicator }) {
       const [rows, va, width] = indicator.calcParams, [up, dn, pocColor] = indicator.styles.lines.map(l => l.color)
       const key = [rows, va].join()
@@ -503,8 +559,23 @@ if (typeof klinecharts !== 'undefined') {
     },
   })
 
+  // VWAP and its bands (§11.1): band k in the colour of line k, ±1 solid, ±2 dashed
+  const band = (key, title, k) => ({ key, title: title + ': ', type: 'line',
+    styles: ({ indicator, defaultStyles }) => ({ color: (indicator.styles?.lines?.[k] ?? defaultStyles.lines[k]).color, style: k > 1 ? 'dashed' : 'solid', dashedValue: [4, 3] }) })
   klinecharts.registerIndicator({
-    name: 'VWAP', shortName: 'VWAP', figures: [{ key: 'vwap', title: 'VWAP: ', type: 'line' }], calc: vwap,
+    name: 'VWAP', shortName: 'VWAP', calcParams: [1, 2], createTooltipDataSource: NO_PARAMS,
+    figures: [{ key: 'vwap', title: 'VWAP: ', type: 'line' }, band('u1', '+1', 1), band('l1', '−1', 1), band('u2', '+2', 2), band('l2', '−2', 2)],
+    calc: (list, { calcParams: [m1, m2] }) => vwap(list, true, m1, m2),
+  })
+  // Relative volume at time (§11.5): bars from 1, above in the accent colour, below grey
+  klinecharts.registerIndicator({
+    name: 'RVOL', shortName: 'RVOL', calcParams: [5, 1], precision: 2, createTooltipDataSource: NO_PARAMS,
+    figures: [{ key: 'rvol', title: 'RVOL: ', type: 'bar', baseValue: 1,
+      styles: ({ data, indicator, defaultStyles }) => {
+        const color = (data.current?.rvol ?? 0) >= 1 ? (indicator.styles?.lines?.[0] ?? defaultStyles.lines[0]).color : OV.mfg
+        return { style: 'fill', color, borderColor: color }
+      } }],
+    calc: (list, { calcParams: [n, cum] }) => rvol(list, n, cum),
   })
   const lines = (...pairs) => pairs.map(([key, title]) => ({ key, title: title + ': ', type: 'line' }))
   klinecharts.registerIndicator({
@@ -622,9 +693,32 @@ if (typeof module !== 'undefined' && require.main === module) {
   assert.deepStrictEqual(vwap([bar(0, 1, 3), bar(1, 3, 3), bar(864e5, 5, 5)]).map(r => r.vwap), [(1 + 3 + 3) / 3, (7 / 3 + 3) / 2, 5])
   assert.deepStrictEqual(vwap([bar(0, 1, 3), bar(1, 3, 3), bar(864e5, 5, 5)], false).map(r => r.vwap), [(1 + 3 + 3) / 3, (7 / 3 + 3) / 2, (7 / 3 + 3 + 5) / 3])
   // pivots: yesterday H 110 L 90 C 100 -> P 100, R1 110, S1 90, R2 120, S2 80, R3 130, S3 70
-  assert.deepStrictEqual(pivotLevels([bar(0, 90, 110, 100), bar(864e5, 95, 96)]).map(l => [l.label, l.value, l.t]),
-    [['R3', 130, 864e5], ['R2', 120, 864e5], ['R1', 110, 864e5], ['P', 100, 864e5], ['S1', 90, 864e5], ['S2', 80, 864e5], ['S3', 70, 864e5]])
+  const pv = pivotLevels([bar(0, 90, 110, 100), bar(864e5, 95, 96)]), pvOf = set => pv.filter(l => l.set === set).map(l => [l.label, +l.value.toFixed(4)])
+  assert.deepStrictEqual(pv.filter(l => l.set === 0 || l.label === 'P').map(l => [l.label, l.value, l.t]),
+    [['P', 100, 864e5], ['R3', 130, 864e5], ['R2', 120, 864e5], ['R1', 110, 864e5], ['S1', 90, 864e5], ['S2', 80, 864e5], ['S3', 70, 864e5]])
   assert.strictEqual(pivotLevels([bar(0, 50, 60), bar(864e5, 90, 110, 100)], true).find(l => l.label === 'P').value, 100)  // closed: from the newest
+  // Fibonacci: P ± 0.382, 0.618, 1 × 20; Camarilla: C ± 1.1 × 20 / 12, 6, 4, 2 (§11.3)
+  assert.deepStrictEqual(pvOf(1), [['Fib R1', 107.64], ['Fib S1', 92.36], ['Fib R2', 112.36], ['Fib S2', 87.64], ['Fib R3', 120], ['Fib S3', 80]])
+  assert.deepStrictEqual(pvOf(2), [['Cam R1', 101.8333], ['Cam S1', 98.1667], ['Cam R2', 103.6667], ['Cam S2', 96.3333], ['Cam R3', 105.5], ['Cam S3', 94.5], ['Cam R4', 111], ['Cam S4', 89]])
+  // VWAP bands: tp 10 and 20, volume 1 each -> VWAP 15, σ = √((100 + 400) / 2 − 225) = 5 (§11.1); m 0: no band
+  const vb = vwap([bar(0, 10, 10), bar(1, 20, 20)], true, 1, 2)[1]
+  assert.deepStrictEqual(vb, { vwap: 15, u1: 20, l1: 10, u2: 25, l2: 5 })
+  assert.deepStrictEqual(vwap([bar(0, 10, 10), bar(1, 20, 20)], true, 0, 2)[1], { vwap: 15, u2: 25, l2: 5 })
+  // ADR: 14 days of range 10, today 100-105 -> ADR max 110, min 95; 13 days: none; market closed: none (§11.4)
+  const flatDays = n => Array.from({ length: n }, (_, i) => bar(i * 864e5, 90, 100))
+  assert.deepStrictEqual(adrLevels([...flatDays(14), bar(14 * 864e5, 100, 105)]).map(l => [l.label, l.value, l.t]), [['ADR max', 110, 14 * 864e5], ['ADR min', 95, 14 * 864e5]])
+  assert.deepStrictEqual(adrLevels([...flatDays(13), bar(13 * 864e5, 100, 105)]), [])
+  assert.deepStrictEqual(adrLevels([...flatDays(15)], true), [])
+  // RVOL (§11.5), 2 days back. Day 0: 10 at 00:00, 20 at 01:00; day 1: 30, 40; day 2: 20, 60, and 5 at 00:30
+  const vb3 = (d, h, volume) => ({ timestamp: d * 864e5 + h * 36e5, open: 1, high: 1, low: 1, close: 1, volume })
+  const rv = [vb3(0, 0, 10), vb3(0, 1, 20), vb3(1, 0, 30), vb3(1, 1, 40), vb3(2, 0, 20), vb3(2, 0.5, 5), vb3(2, 1, 60)]
+  // cumulative: 20 / avg(10, 30); 25 / avg(10, 30) (no 00:30 bar: the one before); 85 / avg(30, 70)
+  assert.deepStrictEqual(rvol(rv, 2, 1).map(r => r.rvol), [undefined, undefined, undefined, undefined, 1, 1.25, 1.7])
+  // regular: 20 / avg(10, 30); 5 / avg(10, 30); 60 / avg(20, 40)
+  assert.deepStrictEqual(rvol(rv, 2, 0).map(r => r.rvol), [undefined, undefined, undefined, undefined, 1, 0.25, 2])
+  // opening range 30 min: London 08:00-08:30 UTC in winter (bars 96-101 of a 5m day), on a broker clock 2 h ahead
+  const or = Object.fromEntries(openingRanges(m5, off, now, 30).map(l => [l.label, [l.value, l.kind]]))
+  assert.deepStrictEqual(or, { 'OR Londra max': [8 * 12 + 6, 'or'], 'OR Londra min': [8 * 12, 'or'] })  // New York not open yet
   // MACD 1,2,1 on closes 1,2,4: EMA1 = close, EMA2 = (1+2)/2 then 1.5+2/3*(4-1.5); DEA1 = DIF, histogram 0
   const r6 = rows => JSON.stringify(rows, (k, v) => typeof v === 'number' ? +v.toFixed(6) : v)
   assert.strictEqual(r6(macd([1, 2, 4].map((c, i) => bar(i, c, c, c)), 1, 2, 1)),

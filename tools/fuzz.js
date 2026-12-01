@@ -186,20 +186,57 @@ R.heikinAshi = (bars, prev) => {
   })
   return out
 }
-R.vwap = bars => {
-  let day, cv = 0, cpv = 0
+// SMC.md §11.1: bands = vwap ± m·σ, σ the volume-weighted deviation of tp since the anchor; m = 0 switches a band off
+R.vwap = (bars, daily = true, m1 = 0, m2 = 0) => {
+  let day, cv = 0, cpv = 0, cpv2 = 0
   return bars.map(b => {
-    const d = Math.floor(b.timestamp / 864e5)
-    if (d !== day) { day = d; cv = 0; cpv = 0 }
-    cv += b.volume; cpv += (b.high + b.low + b.close) / 3 * b.volume
-    return cv > 0 ? { vwap: cpv / cv } : {}
+    const d = daily ? Math.floor(b.timestamp / 864e5) : 0, v = b.volume || 0, tp = (b.high + b.low + b.close) / 3
+    if (d !== day) { day = d; cv = 0; cpv = 0; cpv2 = 0 }
+    cv += v; cpv += tp * v; cpv2 += tp * tp * v
+    if (!(cv > 0)) return {}
+    const vwap = cpv / cv, sd = Math.sqrt(Math.max(0, cpv2 / cv - vwap * vwap)), o = { vwap }
+    if (m1) { o.u1 = vwap + m1 * sd; o.l1 = vwap - m1 * sd }
+    if (m2) { o.u2 = vwap + m2 * sd; o.l2 = vwap - m2 * sd }
+    return o
   })
 }
-R.pivotLevels = d1 => {
-  if (d1.length < 2) return []
-  const { high: H, low: L, close: C } = d1[d1.length - 2], P = (H + L + C) / 3, t = d1[d1.length - 1].timestamp
-  const v = { R3: H + 2 * (P - L), R2: P + H - L, R1: 2 * P - L, P, S1: 2 * P - H, S2: P - H + L, S3: L - 2 * (H - P) }
-  return Object.entries(v).map(([label, value]) => ({ label, value, t, kind: 'pivot' }))
+// classic pivots plus SMC.md §11.3 (Fibonacci set 1, Camarilla set 2); done: the last bar is a closed day
+R.pivotLevels = (d1, done = false) => {
+  if (d1.length < (done ? 1 : 2)) return []
+  const { high: H, low: L, close: C } = d1[d1.length - (done ? 1 : 2)], P = (H + L + C) / 3, t = d1[d1.length - 1].timestamp, r = H - L
+  const sets = [
+    { R3: H + 2 * (P - L), R2: P + H - L, R1: 2 * P - L, S1: 2 * P - H, S2: P - H + L, S3: L - 2 * (H - P) },
+    { 'Fib R1': P + 0.382 * r, 'Fib R2': P + 0.618 * r, 'Fib R3': P + r, 'Fib S1': P - 0.382 * r, 'Fib S2': P - 0.618 * r, 'Fib S3': P - r },
+    { 'Cam R1': C + 1.1 * r / 12, 'Cam R2': C + 1.1 * r / 6, 'Cam R3': C + 1.1 * r / 4, 'Cam R4': C + 1.1 * r / 2,
+      'Cam S1': C - 1.1 * r / 12, 'Cam S2': C - 1.1 * r / 6, 'Cam S3': C - 1.1 * r / 4, 'Cam S4': C - 1.1 * r / 2 }
+  ]
+  const out = [{ label: 'P', value: P, t, kind: 'pivot' }]
+  sets.forEach((s, set) => { for (const [label, value] of Object.entries(s)) out.push({ label, value, t, kind: 'pivot', set }) })
+  return out
+}
+// SMC.md §11.4: the last bar is today (still forming); ADR = mean(high - low) of the n closed days before it
+R.adrLevels = (d1, done = false, n = 14) => {
+  if (done || d1.length - 1 < n) return []
+  const today = d1[d1.length - 1], adr = mean(d1.slice(-1 - n, -1).map(b => b.high - b.low)), t = today.timestamp
+  return [{ label: 'ADR max', value: today.low + adr, t, kind: 'adr' }, { label: 'ADR min', value: today.high - adr, t, kind: 'adr' }]
+}
+// SMC.md §11.5: relative volume at time, each value recomputed from the raw bars of every past day
+R.rvol = (bars, n = 10, cum = 1) => {
+  const dayOf = b => Math.floor(b.timestamp / 864e5), offOf = b => b.timestamp - dayOf(b) * 864e5, vol = b => b.volume || 0
+  const byDay = new Map()
+  for (const b of bars) { if (!byDay.has(dayOf(b))) byDay.set(dayOf(b), []); byDay.get(dayOf(b)).push(b) }
+  // a past day at offset o: the bar at o, else the last one before o; cumulative sums its day up to that bar; none -> 0
+  const pastValue = (d, o) => {
+    const upTo = byDay.get(d).filter(b => offOf(b) <= o)
+    return !upTo.length ? 0 : cum ? upTo.reduce((s, b) => s + vol(b), 0) : vol(upTo[upTo.length - 1])
+  }
+  return bars.map((b, i) => {
+    const past = [...byDay.keys()].filter(d => d < dayOf(b)).sort((x, y) => y - x).slice(0, n)
+    if (past.length < n) return {}
+    const avg = mean(past.map(d => pastValue(d, offOf(b))))
+    const cur = cum ? bars.slice(0, i + 1).filter(x => dayOf(x) === dayOf(b)).reduce((s, x) => s + vol(x), 0) : vol(b)
+    return avg > 0 ? { rvol: cur / avg } : {}
+  })
 }
 // volume profile per UTC day: every row checked against every bar; value area grown one row at a time
 R.dayProfiles = (bars, rows, va) => {
@@ -411,6 +448,71 @@ R.crt = bars => {
   return out
 }
 
+// Block A (docs/SMC.md §10), written from the rules only
+// §10.1: bar i strictly against d, then n bars strictly with d; known at i+n. pct 0 = threshold off
+R.seqOrderBlocks = (bars, n, pct, whole) => {
+  const out = [], col = b => Math.sign(b.close - b.open)
+  for (let i = 0; i + n < bars.length; i++) {
+    for (const d of [1, -1]) {
+      if (col(bars[i]) !== -d || !bars.slice(i + 1, i + n + 1).every(b => col(b) === d)) continue
+      if (pct > 0 && !(Math.abs(bars[i + n].close - bars[i].close) / Math.abs(bars[i].close) * 100 >= pct)) continue
+      const b = bars[i], top = whole || d < 0 ? b.high : b.open, bottom = whole || d > 0 ? b.low : b.open
+      out.push({ dir: d, i, t: i + n, top, bottom, mid: (top + bottom) / 2 })
+    }
+  }
+  return out
+}
+// §10.2: after each pivot, rebuild the alternated list from all pivots seen so far; a figure when that pivot is its last
+R.headShoulders = (bars, n, k) => {
+  const piv = S.pivots(bars, n), a = I.atr(bars, 14), out = []
+  for (let j = 0; j < piv.length; j++) {
+    const alt = R.alternate(piv.slice(0, j + 1))
+    if (alt.length < 5 || alt[alt.length - 1] !== piv[j]) continue  // pivot not taken: the list is unchanged
+    const E = alt.slice(-5), [P1, P2, P3, P4, P5] = E.map(e => e.price), d = -E[4].dir  // -1 top, 1 inverse
+    if (!(d * (P1 - P3) > 0 && d * (P5 - P3) > 0)) continue          // head strictly beyond both shoulders
+    if (!(Math.abs(P1 - P5) <= k * a[E[4].c])) continue              // shoulders within k ATR (no ATR: none)
+    if (E.some((e, q) => q && e.i === E[q - 1].i)) continue          // five different bars: consecutive pivots on one candle
+    const neck = x => P2 + (P4 - P2) * (x - E[1].i) / (E[3].i - E[1].i)
+    if (!(d * (neck(E[0].i) - P1) > 0 && d * (neck(E[4].i) - P5) > 0)) continue  // shoulders strictly beyond the extended neckline (top: above)
+    if (out.some(g => g.dir === d && g.p[2].i === E[2].i)) continue  // one figure per head: only kept figures count, the first stays
+    const f = { dir: d, p: E.map(e => ({ i: e.i, price: e.price })), t: E[4].c, height: d * (neck(E[2].i) - P3) }
+    const against = d * (P4 - P2) > 0  // neckline sloping the unfavourable way: the E4 level instead
+    for (let u = E[4].i + 1; u < bars.length; u++) {
+      const c = bars[u].close, lvl = against ? P4 : neck(u)
+      if (d * (c - lvl) > 0) { f.confirm = u; f.level = lvl; f.target = lvl + d * f.height; break }
+      if (d * (P3 - c) > 0) { f.cancel = u; break }  // a close beyond the head before the confirmation
+    }
+    out.push(f)
+  }
+  return out
+}
+// §10.3: TA-Lib rules; the average for bar k = factor × sum of the measure over the p bars before k / p
+R.candlePatterns = bars => {
+  const out = [], body = b => Math.abs(b.close - b.open), range = b => b.high - b.low
+  const top = b => Math.max(b.open, b.close), bot = b => Math.min(b.open, b.close), white = b => b.close >= b.open
+  const avg = (f, k, p, x) => k < p ? NaN : x * bars.slice(k - p, k).reduce((s, b) => s + f(b), 0) / p
+  const bodyLong = k => avg(body, k, 10, 1), bodyShort = k => avg(body, k, 10, 1)
+  const veryShort = k => avg(range, k, 10, 0.1), near = k => avg(range, k, 5, 0.2), far = k => avg(range, k, 5, 0.6)
+  const upper = b => b.high - top(b), lower = b => bot(b) - b.low
+  for (let i = 12; i < bars.length; i++) {
+    const c0 = bars[i - 3], c1 = bars[i - 2], c2 = bars[i - 1], c3 = bars[i]
+    const star = body(c1) > bodyLong(i - 2) && body(c2) <= bodyShort(i - 1) && body(c3) > bodyShort(i)
+    if (star && !white(c1) && top(c2) < bot(c1) && white(c3) && c3.close > c1.close + body(c1) * 0.3) out.push({ t: i, dir: 1, kind: 'SM' })
+    if (star && white(c1) && bot(c2) > top(c1) && !white(c3) && c3.close < c1.close - body(c1) * 0.3) out.push({ t: i, dir: -1, kind: 'SS' })
+    if (white(c1) && white(c2) && white(c3) &&
+      upper(c1) < veryShort(i - 2) && upper(c2) < veryShort(i - 1) && upper(c3) < veryShort(i) &&
+      c1.close < c2.close && c2.close < c3.close &&
+      c2.open > c1.open && c2.open <= c1.close + near(i - 2) && c3.open > c2.open && c3.open <= c2.close + near(i - 1) &&
+      body(c2) > body(c1) - far(i - 2) && body(c3) > body(c2) - far(i - 1) && body(c3) > bodyShort(i)) out.push({ t: i, dir: 1, kind: '3S' })
+    if (i >= 13 && white(c0) && !white(c1) && !white(c2) && !white(c3) &&
+      c2.open < c1.open && c2.open > c1.close && c3.open < c2.open && c3.open > c2.close && c0.high > c1.close &&
+      c1.close > c2.close && c2.close > c3.close &&
+      lower(c1) < veryShort(i - 2) && lower(c2) < veryShort(i - 1) && lower(c3) < veryShort(i)) out.push({ t: i, dir: -1, kind: '3C' })
+  }
+  for (const e of R.candleTriggers(bars)) if (e.kind === 'E') out.push({ t: e.t, dir: e.dir, kind: 'E' })
+  return out.sort((p, q) => p.t - q.t)
+}
+
 // ---------- comparison ----------
 function eq (a, b) {
   if (a == null && b == null) return true
@@ -449,6 +551,40 @@ function genBars () {
   }
   return bars
 }
+// candle-pattern bars: long bodies in runs, opens near the last close (sometimes inside its body or gapped), short shadows
+function genCandles () {
+  const len = pick([ri(0, 20), ri(10, 60), ri(40, 120)]), bars = []
+  let c = 100, d = 1, ts = 1.7e12
+  for (let i = 0; i < len; i++) {
+    if (rnd() < 0.25) d = -d
+    if (c < 30) d = 1  // prices stay positive
+    const o = c + pick([0, 0, -d, -d, 1, -1, -3, 3])  // -d: one tick back inside the last body of a run
+    const cl = o + d * pick([0, 1, 2, 4, 6, 8]) * (rnd() < 0.15 ? -1 : 1)
+    bars.push({ timestamp: ts, open: o, high: Math.max(o, cl) + pick([0, 0, 0, 1, 2]), low: Math.min(o, cl) - pick([0, 0, 0, 1, 2]), close: cl, volume: 1 })
+    ts += 6e4; c = cl
+  }
+  return bars
+}
+// intraday bars over several days, tf 1m..1d: each day starts at its own offset, bars and whole days go missing
+function genDays () {
+  const tf = pick([6e4, 3e5, 9e5, 36e5, 4 * 36e5, 864e5]), perDay = 864e5 / tf, bars = []
+  let day = pick([0, 19700])
+  for (let d = ri(0, 16); d > 0; d--) {
+    day += rnd() < 0.2 ? ri(2, 4) : 1
+    let k = Math.min(perDay - 1, pick([0, 0, ri(1, 3), ri(0, perDay - 1)]))
+    for (let m = ri(0, 8); m > 0 && k < perDay; k++) {
+      if (rnd() < 0.25) continue  // missing bar
+      const l = ri(0, 8), h = l + ri(0, 3)
+      const b = { timestamp: day * 864e5 + k * tf, open: ri(l, h), high: h, low: l, close: ri(l, h), volume: pick([0, 0, 1, 2, 3, 0.5]) }
+      if (rnd() < 0.05) delete b.volume  // missing volume counts as 0
+      bars.push(b); m--
+    }
+  }
+  return bars
+}
+const anyBars = () => rnd() < 0.5 ? genBars() : genCandles()
+const dayBars = () => rnd() < 0.7 ? genDays() : genBars()
+const orDefault = (a, cut) => rnd() < 0.15 ? a.slice(0, cut) : a  // sometimes leave the trailing args to the defaults
 const n6 = () => ri(1, 6)
 const genArgs = {
   pivots: () => [genBars(), n6()],
@@ -465,8 +601,10 @@ const genArgs = {
   donchian: () => [genBars(), n6()],
   ichimoku: () => [genBars(), n6(), n6(), ri(1, 10)],
   heikinAshi: () => { const b = genBars(); return [b, rnd() < 0.5 ? null : { open: ri(0, 10), close: ri(0, 10), high: 10, low: 0 }] },
-  vwap: () => [genBars()],
-  pivotLevels: () => [genBars()],
+  vwap: () => orDefault([dayBars(), rnd() < 0.8, pick([0, 1, 2, 0.5]), pick([0, 2, 3])], 1),
+  pivotLevels: () => orDefault([genBars(), rnd() < 0.5], 1),
+  adrLevels: () => orDefault([genBars(), rnd() < 0.2, ri(1, 16)], 1),
+  rvol: () => orDefault([dayBars(), ri(1, 6), pick([0, 1])], 1),
   dayProfiles: () => [genBars(), ri(1, 30), pick([0, 50, 70, 100])],
   equalLevels: () => { const b = genBars(); return [b, R.pivots(b, n6()), R.atr(b, n6()), pick([0, 0.1, 0.5, 1, 3])] },
   sweeps: () => { const b = genBars(); return [b, R.pivots(b, n6()), R.atr(b, n6()), pick([0, 0.1, 0.25, 1]), ri(0, 4)] },
@@ -474,6 +612,9 @@ const genArgs = {
   premiumDiscount: () => [genBars(), n6()],
   candleTriggers: () => [genBars(), pick([1, 2, 3]), pick([0, 0.1, 0.5]), pick([1, 3, 10]), pick([2, 5, 20])],  // trend 1 can never fire
   crt: () => [genBars()],
+  seqOrderBlocks: () => [anyBars(), ri(1, 5), pick([0, 0, 0.5, 2, 10]), rnd() < 0.5],
+  headShoulders: () => [anyBars(), ri(1, 4), pick([0.5, 1, 2])],
+  candlePatterns: () => [anyBars()],
   stoch: () => [genBars(), n6(), n6(), n6()],
   stddev: () => [genBars(), n6()],
   rsi: () => [genBars().map(b => b.close), n6()],
@@ -486,8 +627,8 @@ const genArgs = {
   vwma: () => [genBars(), n6()],
   bbands: () => [genBars(), n6(), pick([0.5, 1, 2])],
 }
-// C5 indicators: a value on a prefix of the bars equals the value on the whole data (no look-ahead)
-const CAUSAL = ['stoch', 'stddev', 'stochRsi', 'mfi', 'cmf', 'aroon', 'trix', 'hma', 'vwma', 'bbands']
+// C5 and block B per-bar indicators: a value on a prefix of the bars equals the value on the whole data (no look-ahead)
+const CAUSAL = ['stoch', 'stddev', 'stochRsi', 'mfi', 'cmf', 'aroon', 'trix', 'hma', 'vwma', 'bbands', 'vwap', 'rvol']
 const mod = Object.assign({}, S, I)
 const clone = x => JSON.parse(JSON.stringify(x))
 
@@ -513,10 +654,30 @@ function shrink (fails, args) {
 
 const N = +(process.argv[2] || 20000)
 let allOk = true
+// same-bar order is free for candlePatterns: compare sorted
+const byKey = xs => xs.slice().sort((p, q) => p.t - q.t || p.dir - q.dir || (p.kind < q.kind ? -1 : p.kind > q.kind ? 1 : 0))
+// pivot levels: compared as a set keyed by label
+const byLabel = xs => xs.slice().sort((p, q) => p.label < q.label ? -1 : p.label > q.label ? 1 : 0)
+// VWAP bands: σ = sqrt(Σv·tp²/Σv − vwap²) cancels, so two honest sums can differ by ~sqrt(eps)·tp when σ ≈ 0.
+// Compare the signed square of each band's distance from the vwap (m²·variance), whose error stays ~eps·tp²
+const sq = (u, v) => u === undefined ? undefined : (u - v) * Math.abs(u - v)
+const bandsSq = xs => xs.map(o => o.vwap === undefined ? o : { vwap: o.vwap, u1: sq(o.u1, o.vwap), l1: sq(o.l1, o.vwap), u2: sq(o.u2, o.vwap), l2: sq(o.l2, o.vwap) })
+const norm = { candlePatterns: byKey, pivotLevels: byLabel, vwap: bandsSq }
+// how many of each kind the block A comparisons saw (reference side)
+const seen = {}, tally = {
+  seqOrderBlocks: o => 'dir ' + o.dir,
+  headShoulders: f => (f.dir < 0 ? 'top' : 'inverse') + (f.confirm !== undefined ? ' confirmed' : f.cancel !== undefined ? ' cancelled' : ' pending') +
+    (f.dir * (f.p[3].price - f.p[1].price) > 0 ? ' E4-level' : '') + (f.confirm < f.t || f.cancel < f.t ? ' before-t' : ''),
+  candlePatterns: e => e.kind
+}
 for (const name of Object.keys(genArgs)) {
-  const fails = args => { try { return !eq(clone(mod[name](...clone(args))), clone(R[name](...clone(args)))) } catch (e) { return true } }
+  const nm = norm[name] || (x => x)
+  const fails = args => { try { return !eq(clone(nm(mod[name](...clone(args)))), clone(nm(R[name](...clone(args))))) } catch (e) { return true } }
   let bad = null, k = 0
-  for (; k < N && !bad; k++) { const a = genArgs[name](); if (fails(a)) bad = a }
+  for (; k < N && !bad; k++) {
+    const a = genArgs[name](); if (fails(a)) bad = a
+    if (tally[name]) for (const x of R[name](...clone(a))) { const key = name + ' ' + tally[name](x); seen[key] = (seen[key] || 0) + 1 }
+  }
   if (!bad) { console.log(`PASS ${name} ${N}`); continue }
   allOk = false
   const m = shrink(fails, bad)
@@ -579,6 +740,29 @@ for (const name of Object.keys(genArgs)) {
   if (!bad) console.log(`PASS crt-no-lookahead ${N}`)
   else { allOk = false; console.log('FAIL crt-no-lookahead', JSON.stringify(bad)) }
 }
+// block A: on a prefix, the events with t < L; for head and shoulders, confirm/level/target and cancel only if already seen
+{
+  const hsUpto = (list, L) => list.filter(f => f.t < L).map(f => {
+    const g = { ...f }
+    if (!(f.confirm < L)) { delete g.confirm; delete g.level; delete g.target }
+    if (!(f.cancel < L)) delete g.cancel
+    return g
+  })
+  const checks = {
+    seqOrderBlocks: [() => { const b = anyBars(); return [b, ri(1, 5), pick([0, 0.5, 2]), rnd() < 0.5, ri(0, b.length)] },
+      ([b, n, p, w, L]) => !eq(clone(S.seqOrderBlocks(b, n, p, w).filter(o => o.t < L)), clone(S.seqOrderBlocks(b.slice(0, L), n, p, w)))],
+    headShoulders: [() => { const b = anyBars(); return [b, ri(1, 4), pick([0.5, 1, 2]), ri(0, b.length)] },
+      ([b, n, k, L]) => !eq(clone(hsUpto(S.headShoulders(b, n, k), L)), clone(S.headShoulders(b.slice(0, L), n, k)))],
+    candlePatterns: [() => { const b = anyBars(); return [b, ri(0, b.length)] },
+      ([b, L]) => !eq(clone(byKey(S.candlePatterns(b).filter(e => e.t < L))), clone(byKey(S.candlePatterns(b.slice(0, L)))))]
+  }
+  for (const [name, [gen, fails]] of Object.entries(checks)) {
+    let bad = null
+    for (let k = 0; k < N && !bad; k++) { const a = gen(); if (fails(a)) bad = a }
+    if (!bad) console.log(`PASS ${name}-no-lookahead ${N}`)
+    else { allOk = false; console.log(`FAIL ${name}-no-lookahead`, JSON.stringify(bad)) }
+  }
+}
 for (const name of CAUSAL) {
   const fails = ([args, L]) => !eq(clone(I[name](args[0].slice(0, L), ...args.slice(1))), clone(I[name](...args).slice(0, L)))
   let bad = null
@@ -586,4 +770,5 @@ for (const name of CAUSAL) {
   if (!bad) console.log(`PASS ${name}-no-lookahead ${N}`)
   else { allOk = false; console.log(`FAIL ${name}-no-lookahead`, JSON.stringify(bad)) }
 }
+console.log('block A cases compared (reference side):', JSON.stringify(seen))
 process.exitCode = allOk ? 0 : 1
