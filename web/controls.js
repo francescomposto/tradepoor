@@ -339,8 +339,9 @@ async function refreshCmp (again = false) {
 }
 // MT5's first fetch of a timeframe may wait 20 s (app.py): one at a time there, or six waiting ones take all the
 // browser's connections to the server and the live poll and the saves queue behind them
-const barsEach = (source, symbol, tfs) => source !== 'mt5' ? Promise.all(tfs.map(k => barsOf(source, symbol, k)))
-  : tfs.reduce(async (all, k) => [...await all, await barsOf(source, symbol, k)], [])
+// Another chart chosen meanwhile (`my`): the timeframes not asked yet are dropped, the new chart's candles do not queue behind them
+const barsEach = (source, symbol, tfs, my) => source !== 'mt5' ? Promise.all(tfs.map(k => barsOf(source, symbol, k)))
+  : tfs.reduce(async (all, k) => { const got = await all; return my === loadGen ? [...got, await barsOf(source, symbol, k)] : got }, [])
 async function refreshExtras () {
   if (replay) {  // they are fetched apart from the chart, up to now: off during a replay
     Object.assign(EXTRA, { fvg: [], levels: [], pivots: [], vpBars: [], trg: [], cmp: null })
@@ -357,14 +358,14 @@ async function refreshExtras () {
   try {
     if (on('FVG')) {
       const tfs = FVG_TFS.filter(k => state.fvgTfs.includes(k) && SRC[source].tfs.includes(k) && MS[k] >= MS[tf])
-      const all = await barsEach(source, symbol, tfs)
+      const all = await barsEach(source, symbol, tfs, my)
       if (my !== loadGen) return
       EXTRA.fvg = all.flatMap((bars, i) => findGaps(closed(bars, tfs[i])).map(g => ({ ...g, tf: tfs[i] })))
         .filter(g => state.fvgTfs.includes(g.tf))  // an older, slower fetch may land after the choice changed
     }
     if (on('TRG')) {  // candle figures on 1m-5m, W/M on 15m, from the chart's timeframe up
       const tfs = ['1m', '3m', '5m', '15m'].filter(k => SRC[source].tfs.includes(k) && MS[k] >= MS[tf])
-      const all = await barsEach(source, symbol, tfs)
+      const all = await barsEach(source, symbol, tfs, my)
       if (my !== loadGen) return
       EXTRA.trg = all.flatMap((list, i) => {
         const k = tfs[i], bars = closed(list, k), found = k === '15m' ? doubleTriggers(bars) : candleTriggers(bars)

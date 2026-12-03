@@ -43,6 +43,12 @@ button, input { font: inherit; color: inherit; }
 
 /* The chart is the page. Everything else floats on it. */
 #chart { position: fixed; inset: 0 var(--r) var(--foot) 0; }
+/* Loading another symbol or timeframe: the candles on screen are still the old ones. Faded after a moment (a quick load
+   shows nothing), with a slow pulse; back at once when the new ones arrive */
+body.loading #chart { animation: dim .2s ease-out .25s both, wait 1.8s ease-in-out .45s infinite; }
+@keyframes dim { from { opacity: 1; } to { opacity: .45; } }
+@keyframes wait { 0%, 100% { opacity: .45; } 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { body.loading #chart { animation: none; opacity: .45; } }
 body.slHover #chart, body.slHover #chart *, body.onScale #chart, body.onScale #chart * { cursor: ns-resize !important; }  /* over a stop that can be dragged, or the price scale */
 .island {
   position: fixed; z-index: 5; display: flex; align-items: center; gap: 2px; padding: 4px;

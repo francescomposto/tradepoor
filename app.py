@@ -113,39 +113,59 @@ class Downloading(Exception):
 
 
 def mt5_bars(symbol, tf, end_ms=None, limit=PAGE):
-    # The first request of a symbol and timeframe waits up to 20 s for the terminal to download (DE40 5m: over
-    # 10 s, EURGBP 15m: over 20 s). Still stale: 503 once, the page asks again and gets what there is.
-    # ponytail: a thinly traded symbol looks stale too and waits twice the first time
-    # 1 or 2 bars (watchlist, live poll) cannot look stale: they never wait and never count as synced
+    """One read, in the MT5 process: (bars, do they look stale, MT5's error). bars is None when MT5 gave none.
+    1 or 2 bars (watchlist, live poll) cannot look stale."""
+    with _mt5_lock:
+        mt5 = _mt5()
+        code = getattr(mt5, "TIMEFRAME_" + MT5_TF[tf])
+        if end_ms:  # bars strictly older than end_ms
+            start = datetime.fromtimestamp(end_ms / 1000 - 1, tz=timezone.utc)
+            rates = mt5.copy_rates_from(symbol, code, start, limit)
+        else:
+            rates = mt5.copy_rates_from_pos(symbol, code, 0, limit)
+        error = mt5.last_error()
+        tick = None if end_ms or limit <= 2 else mt5.symbol_info_tick(symbol)  # the newest bars only
+    if rates is None:
+        return None, True, str(error)
+    # MT5 times are broker server time; the page shows them as UTC = broker clock
+    bars = [{"timestamp": int(r["time"]) * 1000, "open": float(r["open"]), "high": float(r["high"]),
+             "low": float(r["low"]), "close": float(r["close"]), "volume": float(r["tick_volume"])}
+            for r in rates]
+    return bars, limit > 2 and _stale(rates, tf, tick and tick.time), None
+
+
+def bars_synced(symbol, tf, end_ms=None, limit=PAGE, patience=20, read=None):
+    """The bars of mt5_bars, giving the terminal time to download. Runs in the server's thread: the MT5 process is
+    asked once a second and is free in between, so the live polls and the other charts go on meanwhile (until
+    03/12/2026 the wait was inside the MT5 process, the only one: everything MT5 stood still for its 20 s).
+    The first request of a symbol and timeframe waits up to `patience` s (DE40 5m: over 10 s, EURGBP 15m: over
+    20 s). Still stale and still changing: 503 once, the page asks again and gets what there is.
+    Stale but the same from the first read to the last: the hole is the broker's own, not a download (US500 1d
+    lacks 55 days from 16/07/2025); taken as it is, no second wait.
+    ponytail: a download that shows nothing new for the whole wait is taken as a hole; reloading the chart reads again"""
+    read = read or (lambda: mt5_call("mt5_bars", symbol, tf, end_ms, limit))
     key, small = (symbol, tf), limit <= 2
-    give_up = 0 if small or key in _synced else time.monotonic() + 20
+    give_up = 0 if small or key in _synced else time.monotonic() + patience
+    first = None
     while True:
-        with _mt5_lock:
-            mt5 = _mt5()
-            code = getattr(mt5, "TIMEFRAME_" + MT5_TF[tf])
-            if end_ms:  # bars strictly older than end_ms
-                start = datetime.fromtimestamp(end_ms / 1000 - 1, tz=timezone.utc)
-                rates = mt5.copy_rates_from(symbol, code, start, limit)
-            else:
-                rates = mt5.copy_rates_from_pos(symbol, code, 0, limit)
-            error = mt5.last_error()
-            tick = None if end_ms or small else mt5.symbol_info_tick(symbol)  # the newest bars only
-        if rates is not None and (small or not _stale(rates, tf, tick and tick.time)):
+        bars, stale, error = read()
+        if not stale:
             break
+        # the biggest hole, where it is and the newest bar: a download moves at least one of them
+        shape = bars and (max(zip((b["timestamp"] - a["timestamp"] for a, b in zip(bars, bars[1:])), range(len(bars))),
+                              default=None), bars[-1]["timestamp"])
+        first = first or shape
         if time.monotonic() >= give_up:
-            if give_up and key not in _waited:
+            if give_up and key not in _waited and (not bars or shape != first):
                 _waited.add(key)
                 raise Downloading(f"MT5 sta scaricando lo storico di {symbol}: riprovo tra poco.")
             break
-        time.sleep(1)  # outside the lock: the live polls go on while the terminal downloads
+        time.sleep(min(1, patience))
     if not small:
         _synced.add(key)
-    if rates is None:
+    if bars is None:
         raise RuntimeError(f"MT5: nessun dato per {symbol} ({error})")
-    # MT5 times are broker server time; the page shows them as UTC = broker clock
-    return [{"timestamp": int(r["time"]) * 1000, "open": float(r["open"]), "high": float(r["high"]),
-             "low": float(r["low"]), "close": float(r["close"]), "volume": float(r["tick_volume"])}
-            for r in rates]
+    return bars
 
 
 def mt5_quotes(names):
@@ -296,7 +316,54 @@ def mt5_symbols():
         return [{"name": s.name, "digits": s.digits} for s in _mt5().symbols_get() if s.visible]
 
 
-SOURCES = {"mt5": (mt5_bars, mt5_symbols)}
+SOURCES = {"mt5": (bars_synced, mt5_symbols)}
+
+
+# The MetaTrader5 module keeps Python's lock (GIL) while it waits for the terminal: mt5.initialize took 88 s on
+# 03/12/2026 (other programs on the same terminal) and froze the whole app, window and Binance charts included.
+# So the server runs every MT5 call in its own process: a slow terminal only slows the MT5 parts.
+_mt5_pool = None
+_pool_lock = threading.Lock()
+
+
+def _in_mt5(name, args):  # runs in the MT5 process; exceptions come back as (class name, text)
+    try:
+        return True, globals()[name](*args)
+    except Exception as e:
+        return False, (type(e).__name__, str(e))
+
+
+def mt5_call(name, *args, wait=30):
+    """Runs mt5_<name>(*args) in the MT5 process. Reads give up after `wait` s (the page asks again);
+    orders pass wait=None: an order in flight is never left without its answer."""
+    global _mt5_pool
+    if not USE_MT5:  # the MT5 process does not get this app's options (--no-mt5)
+        _mt5()
+    from concurrent.futures import ProcessPoolExecutor, TimeoutError as Late
+    from concurrent.futures.process import BrokenProcessPool
+    with _pool_lock:
+        _mt5_pool = pool = _mt5_pool or ProcessPoolExecutor(1)
+    try:
+        ok, r = pool.submit(_in_mt5, name, args).result(timeout=wait)
+    except Late:
+        # ponytail: the late call still runs and the ones behind it wait their turn; kill and restart the
+        # process if a terminal ever stays stuck for good
+        raise Downloading("MT5 non risponde: riprovo tra poco.")
+    except BrokenProcessPool:  # the MT5 process died: a new one at the next call
+        with _pool_lock:
+            _mt5_pool = None if _mt5_pool is pool else _mt5_pool
+        if name == "mt5_order":
+            raise RuntimeError("Collegamento a MT5 interrotto: controlla nel terminale se l'operazione è passata.")
+        raise Downloading("Collegamento a MT5 interrotto: riprovo tra poco.")
+    if ok:
+        return r
+    raise {"Refused": Refused, "Downloading": Downloading}.get(r[0], RuntimeError)(r[1])
+
+
+def mt5_stop():
+    """Window closed: the MT5 process goes too, even in the middle of a call (else the app would wait for it)."""
+    for p in list(getattr(_mt5_pool, "_processes", {}).values()):  # ponytail: ProcessPoolExecutor's own list
+        p.kill()
 
 
 # --- Drawings from a shared TradingView chart link (only when the user pastes one) ---------------------------
@@ -383,7 +450,8 @@ def save_state(data, path=STATE_FILE):
     tmp = path.with_suffix(".tmp")
     path.parent.mkdir(exist_ok=True)  # APP_DATA/tradepoor on the first save of the built app
     with _state_lock:
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        # one line: with indent Python writes with its slow encoder (0.2 s for 3 MB, measured 03/12/2026) and the file is 1.7 times as big
+        tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         backup_daily(path)
         os.replace(tmp, path)  # atomic: a crash never leaves half a file
 
@@ -437,11 +505,11 @@ class Handler(SimpleHTTPRequestHandler):
                 limit = min(int(q.get("limit", PAGE)), 1000)
                 return self._json(200, SOURCES[q["source"]][0](q["symbol"], q["tf"], end, limit))
             if url.path == "/api/quotes":
-                return self._json(200, mt5_quotes(q["symbols"].split(",")[:100]))
+                return self._json(200, mt5_call("mt5_quotes", q["symbols"].split(",")[:100]))
             if url.path == "/api/account":
-                return self._json(200, mt5_account(q.get("symbol")))
+                return self._json(200, mt5_call("mt5_account", q.get("symbol")))
             if url.path == "/api/symbols":
-                return self._json(200, SOURCES[q["source"]][1]())
+                return self._json(200, mt5_call(SOURCES[q["source"]][1].__name__))
             if url.path == "/api/state":
                 return self._json(200, load_state())
             if url.path == "/api/mt5":  # the page hides MT5 (source, account, orders) when off
@@ -472,7 +540,7 @@ class Handler(SimpleHTTPRequestHandler):
                 save_state(data)
                 return self._json(200, {"ok": True})
             if self.path == "/api/order":
-                return self._json(200, mt5_order(data))
+                return self._json(200, mt5_call("mt5_order", data, wait=None))
         except Refused as e:
             return self._json(400, {"error": str(e)})
         except Exception as e:
@@ -502,10 +570,32 @@ def check():
         assert _stale(hours, "1h", 10 * 3600 + 601) and not _stale(hours, "1h", 10 * 3600 + 600)
         assert not _stale(hours, "1h", 9 * 3600 + 30) and not _stale(hours, "1h"), "mt5: fresh bars seen as old"
         print("ok mt5 old bars rule")
+        assert mt5_call("_stale", hours, "1h") is False, "mt5 process: no answer"  # starts it, the terminal untouched
+        print("ok mt5 process starts and answers")
+
+    # waiting for the terminal (bars_synced), with made-up reads: nothing here touches MT5
+    day = [{"timestamp": t * 86400000} for t in (1, 2, 60, 61)]
+    assert bars_synced("HOLE", "1d", patience=.05, read=lambda: (day, True, None)) == day, "bars: a hole that stays is not taken"
+    assert ("HOLE", "1d") in _synced and ("HOLE", "1d") not in _waited
+    grow = iter([(day[2:], True, None)] + [(day[1:], True, None)] * 9)
+    try:
+        bars_synced("LOAD", "1d", patience=.05, read=lambda: next(grow))
+        raise AssertionError("bars: a download still running is not told to the page")
+    except Downloading:
+        pass
+    assert bars_synced("LOAD", "1d", patience=.05, read=lambda: (day, True, None)) == day, "bars: second request gets nothing"
+    assert bars_synced("LIVE", "1m", limit=2, read=lambda: (day[:2], False, None)) == day[:2] and ("LIVE", "1m") not in _synced
+    for told in (Downloading, RuntimeError):  # no bars at all: "downloading" once, then MT5's error
+        try:
+            bars_synced("NONE", "1d", patience=0, read=lambda: (None, True, "(-1, 'x')"))
+            raise AssertionError("bars: no data and no error")
+        except told as e:
+            assert told is Downloading or "nessun dato" in str(e)
+    print("ok bars wait: hole taken, download told once, live reads never wait")
 
     # Binance: the page asks it directly with the same endTime rule (fetchBarsNow), checked here
     for src, symbol in [("binance", "BTCUSDT")] + ([("mt5", mt5_symbols()[0]["name"])] if "--mt5" in sys.argv else []):
-        fetch = binance_bars if src == "binance" else mt5_bars
+        fetch = binance_bars if src == "binance" else (lambda *a, **k: mt5_bars(*a, **k)[0])
         ts = sane(fetch(symbol, "1h"), src)
         older = sane(fetch(symbol, "1h", end_ms=ts[0]), src + " older page")
         assert older[-1] < ts[0], f"{src}: older page overlaps"
@@ -536,6 +626,13 @@ def check():
                 raise AssertionError("mt5 sltp: unknown ticket accepted")
             except Refused:
                 print("ok mt5 sltp refuses an unknown position")
+        # the server's way: in the MT5 process, with the answer and the exception class back
+        assert mt5_call("mt5_symbols"), "mt5 process: no symbols"
+        try:
+            mt5_call("mt5_order", {"sltp": 1, "sl": 1}, wait=None)
+            raise AssertionError("mt5 process: unknown ticket accepted")
+        except Refused:
+            print("ok mt5 calls in their own process")
 
     import http.client
     port = int(start_server().rstrip("/").rsplit(":", 1)[1])
@@ -606,6 +703,8 @@ def check():
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()  # tradepoor.exe started as the MT5 process (mt5_call) runs that, not the app
     if "--check" in sys.argv:
         check()
     elif "--server" in sys.argv:
@@ -622,7 +721,8 @@ if __name__ == "__main__":
                                   background_color="#0e1014")
         # the page saves 300 ms after a change: a close right after would lose it. This runs on the window's thread
         # (the page, its own process, goes on): tried, without it the last change was lost, with it saved
-        w.events.closing += lambda: time.sleep(0.5)
+        # A save being written ends first: with a big state it takes longer than the wait (the lock is the save's)
+        w.events.closing += lambda: (time.sleep(0.5), _state_lock.acquire(timeout=5))
 
         def title_bar(dark):  # the page calls this: the title bar follows the page's theme, not Windows'
             from webview.platforms.winforms import DwmSetWindowAttribute
@@ -630,3 +730,5 @@ if __name__ == "__main__":
         if WINDOWS:  # the Mac draws its own title bar
             w.expose(title_bar)
         webview.start(icon=str(Path(__file__).parent / "web" / "icon.ico"))
+        mt5_stop()  # the page has saved while closing (closing event above)
+        os._exit(0)  # without waiting for server threads or an MT5 call still running

@@ -88,7 +88,9 @@ async function load () {
     chart.removeOverlay(); chart.resetData(); status(false, 'Fermo')
     return
   }
-  status(false, 'Caricamento…'); say(noSave, 'state')  // a new chart clears the messages, not why nothing is saved
+  status(false, LOADING); say(noSave, 'state')  // a new chart clears the messages, not why nothing is saved
+  // MT5 reads a timeframe not used for a while from the disk: seconds (12 s for XAUUSD 12h on 03/12/2026). Say what is going on
+  if (src === 'mt5') setTimeout(() => { if (my === loadGen && document.body.classList.contains('loading') && !noSave) say(`MT5 sta leggendo lo storico di ${symbol} ${tfLabel(tf)}…`, 'feed') }, 2000)
   try { digits = await digitsOf(src, symbol) } catch (e) { digits = 2; error(e) }
   if (my !== loadGen) return
   chart.setTimezone(src === 'mt5' ? 'UTC' : Intl.DateTimeFormat().resolvedOptions().timeZone)

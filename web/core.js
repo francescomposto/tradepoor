@@ -220,7 +220,9 @@ async function byWindows (tf, end, limit, one) {
   return out.slice(-limit)
 }
 
+const LOADING = 'Caricamento…'
 function status (ok, text) {
+  document.body.classList.toggle('loading', text === LOADING)  // the candles still on screen are the old chart's: shown faded
   $('#live').classList.toggle('off', !ok)
   $('#liveText').textContent = text
 }
@@ -681,6 +683,8 @@ $('#chart').addEventListener('mousedown', e => {
   if (!e.button && hovered && chart.getOverlays({ id: hovered })[0]?.lock) say('Disegno bloccato: tasto destro per sceglierlo, poi il lucchetto per sbloccarlo')
 }, true)
 function restoreDrawings () {
+  // a change not saved yet (a copy from TradingView made as the chart reloads) would be wiped below and lost
+  if (persistQueued) { clearTimeout(persistQueued); persistQueued = 0; persistDrawings() }
   if (drawing && shownKey !== dk()) setTool('cursor')  // another symbol: a half-drawn one has the old prices
   shownKey = dk()
   for (const o of chart.getOverlays()) if (o.id !== drawing) chart.removeOverlay({ id: o.id })  // same symbol: a half-drawn one stays, its tool goes on

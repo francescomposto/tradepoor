@@ -63,7 +63,9 @@ function curLook () {
 }
 const lineIcon = (w, gaps) => `<svg width="20" height="12" viewBox="0 0 20 12" aria-hidden="true"><path d="M2 6h16" stroke="currentColor" stroke-width="${w}" stroke-dasharray="${gaps}"/></svg>`
 function renderLook () {
-  const bar = $('#look'), show = !!selected || tool !== 'cursor', o = selected && chart.getOverlays({ id: selected })[0]
+  // with the drawing dock folded the bar stays away: a click on the chart lands on a drawing all the time (zones copied
+  // from TradingView fill it) and the bar would come up over the sheets. Unfolding the dock brings it back
+  const bar = $('#look'), show = !state.dockMin && (!!selected || tool !== 'cursor'), o = selected && chart.getOverlays({ id: selected })[0]
   bar.hidden = !show; if (!show) return
   const { color, size, dash, fill } = curLook(), area = FILL_TOOLS.includes(o ? o.name : tool)
   bar.innerHTML = SWATCHES.map(([c, name]) => `<button class="sw" data-color="${c}" aria-pressed="${c === color}" aria-label="Colore ${name}" style="--c:${c}"><i></i></button>`).join('') +
@@ -242,7 +244,9 @@ function renderDock () {
 // photographs the whole page, and the icons slid apart from the box
 function foldDock () {
   const el = $('#tools'), old = el.innerHTML, h0 = el.offsetHeight
-  state.dockMin = !state.dockMin; closePops(); renderDock(); save()
+  state.dockMin = !state.dockMin; closePops()
+  if (state.dockMin && tool !== 'cursor') setTool('cursor')  // no tool left on out of sight
+  renderDock(); renderLook(); save()
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
   const h1 = el.offsetHeight, closing = state.dockMin, fade = (from, ms, delay = 0) =>
     [...el.children].forEach(c => c.animate({ opacity: [from, 1 - from] }, { duration: ms, delay, easing: 'ease-out', fill: 'both' }))
