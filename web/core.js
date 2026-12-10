@@ -8,7 +8,7 @@ const TFS = Object.fromEntries([['second', [1]], ['minute', [1, 2, 3, 4, 5, 6, 1
   ['day', [1, 3]], ['week', [1]], ['month', [1]]].flatMap(([u, spans]) => spans.map(n => [n + { second: 's', minute: 'm', hour: 'h', day: 'd', week: 'w', month: 'M' }[u], [u, n]])))
 const MS = Object.fromEntries(Object.entries(TFS).map(([k, [u, n]]) => [k, UNIT[u] * n]))  // ponytail: a month counts as 30 days, only used to compare
 const BINANCE_TFS = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w', '1M']
-const BAR_TFS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d']  // always in the top bar; the others are behind the arrow
+const BAR_TFS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d']  // in the top bar until the user picks their own; the others are behind the arrow
 const SRC = {
   binance: { label: 'Binance Spot', tag: 'Spot', where: 'Binance Spot · ora locale', tfs: ['1s', ...BINANCE_TFS],
     rest: 'https://data-api.binance.vision/api/v3', ws: 'wss://data-stream.binance.vision',
@@ -135,7 +135,8 @@ const favKey = i => (i + 1) % 10
 
 const state = { last: { source: 'binance', symbol: 'BTCUSDT', tf: '1m', type: 'candle_solid' }, indicators: ['VOL', 'VP'], drawings: {},
   favs: ['segment', 'horizontalStraightLine', 'fibonacciLine', 'rect', 'measure'], magnet: false, fvgTfs: [...FVG_TFS], indSet: {},
-  look: {}, axis: 'normal', drawStyle: null,  // look: candle colours chosen; drawStyle: look of new drawings
+  look: {}, axis: 'normal', drawStyle: null, tfBar: [...BAR_TFS],  // tfBar: timeframes in the top bar (the user's favourites)
+   // look: candle colours chosen; drawStyle: look of new drawings
   watch: [['binance', 'BTCUSDT'], ['binance', 'ETHUSDT'], ['binancef', 'XAUUSDT'], ['binancef', 'SPYUSDT']].map(([source, symbol]) => ({ source, symbol })), wlOpen: false,
   split: false, side: null, cmp: null }  // cmp: symbol drawn over the candles to compare; side: the second chart's view (timeframe, type, indicators)
 // Two charts: the second is this same page in a frame (?side). It shares the first one's drawings object and saves
@@ -224,8 +225,11 @@ const LOADING = 'Caricamento…'
 function status (ok, text) {
   document.body.classList.toggle('loading', text === LOADING)  // the candles still on screen are the old chart's: shown faded
   $('#live').classList.toggle('off', !ok)
-  $('#liveText').textContent = text
+  $('#liveText').textContent = text; quiet()
 }
+// Live and nothing to say: the strip at the bottom goes away (Francesco 09/12/2026: "dà molto fastidio"); a stop,
+// loading or a message bring it back
+const quiet = () => $('#status').classList.toggle('quiet', !$('#live').classList.contains('off') && !$('#msg').textContent)
 // Messages: `kind` names who clears it (feed, extras); without one it goes away by itself
 let msgKind = null, msgTimer = null
 function say (text, kind = null, action = null) {
@@ -233,6 +237,7 @@ function say (text, kind = null, action = null) {
   const m = $('#msg'); m.textContent = text
   if (action) { const b = document.createElement('button'); b.className = 'act'; b.textContent = action[0]; b.onclick = () => { say(''); action[1]() }; m.append(b) }
   if (text && !kind) msgTimer = setTimeout(() => say(''), action ? 8000 : 4000)
+  quiet()
 }
 const unsay = kind => { if (msgKind === kind) say('') }
 function error (e) { status(false, 'Fermo'); say(e.message === 'Failed to fetch' ? 'Nessuna risposta dalla fonte dati. Controlla la connessione.' : e.message, 'feed') }
@@ -335,7 +340,7 @@ function theme () {
   document.documentElement.dataset.theme = state.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
   const v = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim()
   const [fg, mfg, border, accent, card] = ['--foreground', '--muted-foreground', '--border', '--primary', '--card'].map(v)
-  const L = state.look, up = L.up || v('--up'), down = L.down || v('--down')
+  const L = state.look, up = L.up || v('--candle-up'), down = L.down || v('--candle-down')
   const text = { color: mfg, size: 11 }
   const shape = { color: accent + '22', borderColor: accent }
   Object.assign(OV, { fg, mfg, bg: v('--background'), card, up, down, accent })  // colours for the tools in overlays.js
@@ -579,15 +584,22 @@ let shownKey = null  // whose drawings are on the chart: until a new symbol's ar
 // Timeframes a drawing shows on, by overlay id (the library keeps no own fields): 'le:4h' = 4h and smaller, 'eq:4h' = only 4h, none = all
 const tfOf = {}
 const onTf = t => { if (!t) return true; const [m, k] = t.split(':'), cur = state.last.tf; return m === 'eq' ? k === cur : MS[cur] <= MS[k] }
+// Drawings copied from TradingView, by overlay id (saved as tv: true; the ones copied before 09/12/2026 count as the user's)
+const tvOf = {}
+const GROUP_OF = Object.fromEntries(GROUPS.flatMap(([g, l]) => l.map(t => [t[0], g])))
+// Which drawings a choice of the clear and hide menus covers: 'all', 'mine', 'tv' or 'g:<group of tools>'
+const inSet = (k, tv, name) => k === 'all' || (k === 'tv' ? tv : k === 'mine' ? !tv : 'g:' + GROUP_OF[name] === k)
+const shown = (tv, name, tf) => !state.hideDrawings && !(state.hideSet || []).some(k => inSet(k, tv, name)) && onTf(tf)
 // copies, not the library's live objects: an edit changes them in place and would also change the saved version
 const asSaved = o => ({ name: o.name, points: o.points.map(p => ({ timestamp: p.timestamp, value: p.value })), extendData: structuredClone(o.extendData),
-  ...(o.styles?.line && { styles: structuredClone(o.styles) }), ...(o.lock && { lock: true }), ...(tfOf[o.id] && { tf: tfOf[o.id] }),
+  ...(o.styles?.line && { styles: structuredClone(o.styles) }), ...(o.lock && { lock: true }), ...(tfOf[o.id] && { tf: tfOf[o.id] }), ...(tvOf[o.id] && { tv: true }),
   ...(under(o) && { under: zOf(o) }) })
 // Creates a saved drawing on the chart, hidden on the timeframes it is not for; `under`: below the candles, its layer
 // (true: saved before layers were kept)
-function addSaved ({ tf, under: low, ...d }) {
-  const id = chart.createOverlay({ ...d, ...(low && { zLevel: low === true ? -1 : low }), mode: mode(), visible: !state.hideDrawings && onTf(tf), ...handlers })
+function addSaved ({ tf, tv, under: low, ...d }) {
+  const id = chart.createOverlay({ ...d, ...(low && { zLevel: low === true ? -1 : low }), mode: mode(), visible: shown(!!tv, d.name, tf), ...handlers })
   if (tf) tfOf[id] = tf
+  if (tv) tvOf[id] = true
 }
 // One save after the current events: removing 300 drawings (restore, clear) fires 300 onRemoved, one save each was N²
 // Twins: the same drawing, maybe on another layer. Of two the higher stays (the list goes from the bottom up): it is the one seen
@@ -626,16 +638,23 @@ function pasteDrawing () {
   const shift = clip.from === dk() ? MS[state.last.tf] * 5 : 0
   const { tf, ...rest } = clip.d  // a copy hidden on this timeframe could not be seen: it goes on all of them
   const d = { ...rest, ...(onTf(tf) && tf && { tf }), points: clip.d.points.map(p => ({ ...p, timestamp: p.timestamp + shift })) }
-  showDrawings(true)
+  unhideFor(!!d.tv, d.name)
   addSaved(d)
   persistSoon()
 }
-// Hide all drawings of every symbol; drawing a new one shows them again
-function showDrawings (on) {
-  if (!state.hideDrawings === on) return
-  state.hideDrawings = !on
-  for (const o of chart.getOverlays()) chart.overrideOverlay({ id: o.id, visible: on && (o.id === drawing || onTf(tfOf[o.id])) })
+// Hidden drawings, on every symbol: all of them (hideDrawings) or some kinds (hideSet, see inSet). A new drawing shows its kind again
+function applyHide () {
+  for (const o of chart.getOverlays()) chart.overrideOverlay({ id: o.id, visible: o.id === drawing || shown(!!tvOf[o.id], o.name, tfOf[o.id]) })
   renderDock(); save()
+}
+function showDrawings () {  // every drawing seen again (a copy from TradingView, an import)
+  if (!state.hideDrawings && !state.hideSet?.length) return
+  state.hideDrawings = false; state.hideSet = []; applyHide()
+}
+function unhideFor (tv, name) {
+  const keep = (state.hideSet || []).filter(k => !inSet(k, tv, name))
+  if (!state.hideDrawings && keep.length === (state.hideSet || []).length) return
+  state.hideDrawings = false; state.hideSet = keep; applyHide()
 }
 function toggleLock () {
   const o = selected && chart.getOverlays({ id: selected })[0]; if (!o) return
@@ -647,7 +666,8 @@ let magnetFlip = false
 const magnetNow = () => magnetFlip ? (state.magnet ? false : 'strong') : state.magnet
 const mode = () => ({ strong: 'strong_magnet', true: 'weak_magnet' })[magnetNow()] || 'normal'
 let pressedFrom = null, shiftHeld = false  // prices at the start of a drag; Shift as the mouse last saw it
-addEventListener('mousemove', e => { shiftHeld = e.shiftKey }, true)
+let mouseAt = [0, 0]  // where the right-click menu of a drawing opens
+addEventListener('mousemove', e => { shiftHeld = e.shiftKey; mouseAt = [e.clientX, e.clientY] }, true)
 const handlers = {
   // the tool stays on for the next drawing until Esc or the pointer; a text opens its field on the chart (it saves at the end)
   // The new drawing stays chosen, as the library shows it (its handles): the look bar changes it. With every drawing locked it
@@ -662,8 +682,8 @@ const handlers = {
     if (!text) persistSoon()
     setTimeout(() => { setTool(tool); if (o) { selected = o.id; renderLook(); renderDock() } if (text) editNote(o.id) })
   },
-  // the library deletes a drawing on right click: here it chooses it instead, with its look bar (Canc deletes)
-  onRightClick: e => { if (e.overlay.id === drawing) return; e.preventDefault(); selected = e.overlay.id; renderLook() },
+  // the library deletes a drawing on right click: here it chooses it and opens its menu (Elimina, Blocca); Canc deletes too
+  onRightClick: e => { if (e.overlay.id === drawing) return; e.preventDefault(); selected = e.overlay.id; renderLook(); drawingMenu() },
   // Shift while dragging a drawing or one of its points: the prices stay, only the time moves
   onPressedMoveStart: e => { pressedFrom = e.overlay.points.map(p => p.value) },
   onPressedMoving: e => { if (shiftHeld && pressedFrom) e.overlay.points.forEach((p, i) => { if (pressedFrom[i] != null) p.value = pressedFrom[i] }) },
@@ -721,7 +741,7 @@ function newTab () {
   renderTabs(); save()
 }
 // Back to the starting look: colours, chart type, scale, indicators and their settings, tools. Drawings, sheets, watchlist, theme stay
-const LOOK_KEYS = ['look', 'axis', 'indicators', 'indSet', 'fvgTfs', 'favs', 'drawStyle', 'magnet', 'legend']
+const LOOK_KEYS = ['look', 'axis', 'indicators', 'indSet', 'fvgTfs', 'favs', 'drawStyle', 'magnet', 'legend', 'tfBar']
 const lookOf = s => clone({ ...Object.fromEntries(LOOK_KEYS.filter(k => k in s).map(k => [k, s[k]])), type: s.last.type })
 const START = lookOf(state)
 function applyLook (v) {
@@ -745,7 +765,7 @@ $('#sheetList').ondblclick = e => {
 }
 function closeTab (id) {
   if (state.tabs.length < 2) return
-  const i = state.tabs.findIndex(t => t.id === id), [t] = state.tabs.splice(i, 1)  // ponytail: its own drawings (dset) stay saved, for Riapri; clean up if the file grows
+  const i = state.tabs.findIndex(t => t.id === id), [t] = state.tabs.splice(i, 1)  // its own drawings (dset) stay for Riapri; dropped at the next start (boot.js)
   if (id === state.tab) { state.tab = null; openTab(state.tabs[Math.min(i, state.tabs.length - 1)].id) } else { renderTabs(); save() }
   say(`Scheda ${t.view.last.symbol || 'vuota'} ${tfLabel(t.view.last.tf)} chiusa`, null, ['Riapri', () => { state.tabs.splice(Math.min(i, state.tabs.length), 0, t); openTab(t.id) }])  // × is easy to hit by mistake
 }

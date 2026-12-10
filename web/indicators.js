@@ -8,7 +8,7 @@ const SESSIONS = [['Sydney', 'Australia/Sydney', '08:00', '17:00', true], ['Asia
   ['COMEX', 'America/New_York', '08:20', '13:30', true], ['NY', 'America/New_York', '08:00', '17:00']]
 // filled by index.html, drawn by the indicators below. fvgColors: [up, down] or null (theme); hide: level groups not drawn
 // cmp: { name, bars } of the compared symbol, or null
-const EXTRA = { fvg: [], levels: [], pivots: [], vpBars: [], trg: [], fvgColors: null, hide: [], cmp: null, pos: [] }
+const EXTRA = { fvg: [], levels: [], pivots: [], vpBars: [], trg: [], fvgColors: null, fvgNames: 'tf', hide: [], breaks: [], sessOff: 0, cmp: null, pos: [] }
 // FVG colours when none chosen (30/11/2026): rising blue (the theme accent), falling red (the falling candles)
 const fvgDefault = () => [OV.accent, OV.down]
 // Legend with the name only: for indicators whose numbers are switches or inner settings, meaningless there
@@ -68,9 +68,23 @@ function sessionLevels (bars, off, now, sessions = SESSIONS) {
       const inside = bars.filter(b => b.timestamp >= start + off && b.timestamp < end + off)
       if (!inside.length) continue
       // end: until then the live price can still push the level (index.html, tick)
-      out.push({ label: name + ' max', value: Math.max(...inside.map(b => b.high)), t: start + off, kind: 'session', group: name, end, dir: 1 },
-        { label: name + ' min', value: Math.min(...inside.map(b => b.low)), t: start + off, kind: 'session', group: name, end, dir: -1 })
+      // stop: the end on the data clock, where the chart draws a session's lines once it is over
+      out.push({ label: name + ' max', value: Math.max(...inside.map(b => b.high)), t: start + off, kind: 'session', group: name, end, stop: end + off, dir: 1 },
+        { label: name + ' min', value: Math.min(...inside.map(b => b.low)), t: start + off, kind: 'session', group: name, end, stop: end + off, dir: -1 })
       break
+    }
+  }
+  return out
+}
+
+// Session breaks: start and end times (data clock) of each session on the days from `from` to `to` (data clock, ms)
+function sessionBreaks (sessions, off, from, to) {
+  const out = []
+  for (let day = Math.floor((from - off) / 864e5) - 1; day <= Math.floor((to - off) / 864e5) + 1; day++) {
+    const d = new Date(day * 864e5), args = [d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate()]
+    for (const [name, zone, a, b] of sessions) {
+      const start = zoneTime(zone, ...args, a), end = zoneTime(zone, ...args, b) + (b <= a ? 864e5 : 0)
+      out.push({ name, start: start + off, end: end + off })
     }
   }
   return out
@@ -248,11 +262,12 @@ function heikinAshi (bars, prev) {
 // Volume profile of each day (day = floor(ts / 1 day): UTC on Binance, broker midnight on MT5, like VWAP).
 // Each bar's volume is spread over the price rows it covers, in proportion; buying = close >= open.
 // POC = row with most volume; value area = va% of the volume, grown from the POC toward the bigger neighbour.
-function dayProfiles (bars, rows, va) {
+function byDay (bars) {
   const days = new Map()
-  for (const b of bars) { const d = Math.floor(b.timestamp / 864e5); days.has(d) ? days.get(d).push(b) : days.set(d, [b]) }
-  return [...days].map(([d, list]) => ({ t: d * 864e5, ...rangeProfile(list, rows, va) }))
+  for (const b of bars) { const t = Math.floor(b.timestamp / 864e5) * 864e5; days.has(t) ? days.get(t).push(b) : days.set(t, [b]) }
+  return [...days]
 }
+const dayProfiles = (bars, rows, va) => byDay(bars).map(([t, list]) => ({ t, ...rangeProfile(list, rows, va) }))
 // Volume profile of any list of bars (the fixed range tool uses it directly)
 function rangeProfile (list, rows, va) {
   const lo = Math.min(...list.map(b => b.low)), hi = Math.max(...list.map(b => b.high)), step = (hi - lo) / rows || 1
@@ -383,7 +398,7 @@ function squeeze (bars, n, mBB, mKC) {
   })
 }
 
-if (typeof module !== 'undefined') module.exports = { findGaps, dayProfiles, rangeProfile, priorLevels, zoneTime, sessionLevels, openingRanges, vwap, pivotLevels, adrLevels, rvol, atr, ema, macd, psar, supertrend, keltner, donchian, ichimoku, heikinAshi,
+if (typeof module !== 'undefined') module.exports = { findGaps, dayProfiles, rangeProfile, priorLevels, zoneTime, sessionLevels, sessionBreaks, openingRanges, vwap, pivotLevels, adrLevels, rvol, atr, ema, macd, psar, supertrend, keltner, donchian, ichimoku, heikinAshi,
   stoch, stddev, rsi, stochRsi, mfi, cmf, aroon, trix, hma, vwma, bbands, squeeze }
 
 // --- Labels on a plate, shared with structure.js ------------------------------------------
@@ -466,13 +481,19 @@ if (typeof klinecharts !== 'undefined') {
       // 30/11/2026: the name inside the zone where it starts ("▲ FVG 5m", mark in the zone's colour), none on the right.
       // zLevel -1 paints the zones under the candles; the names go on top. A zone goes when a close passes its far edge
       // A name that would cover another is left out (its zone stays); higher timeframes first. 48 px: clear of the tool bar
+      // 09/12/2026 (Francesco: "troppe scritte"): by default only the timeframe, small, in the zone's colour, no plate
+      // (the colour tells the side); 'full' the named plate, 'none' nothing
+      const names = EXTRA.fvgNames; if (names === 'none') return true
       const under = ctx.globalCompositeOperation, taken = []
       ctx.globalCompositeOperation = 'source-over'; ctx.font = FONT
       for (const b of boxes.sort((p, q) => MS[q.g.tf] - MS[p.g.tf] || p.x - q.x)) {
-        const text = `${b.g.dir > 0 ? '▲' : '▼'} FVG ${tfName(b.g.tf)}`, x = Math.max(b.x + 4, 48), y = Math.min(Math.max(b.y, 8), bounding.height - 8)
-        const w = ctx.measureText(text).width + 17
-        if (taken.some(r => x < r.x + r.w + 4 && r.x < x + w + 4 && Math.abs(r.y - y) < 16)) continue
-        taken.push({ x, y, w }); label(ctx, text, x, y, b.color, true)
+        const full = names === 'full', text = full ? `${b.g.dir > 0 ? '▲' : '▼'} FVG ${tfName(b.g.tf)}` : tfName(b.g.tf)
+        const x = Math.max(b.x + 4, 48), y = Math.min(Math.max(b.y, 8), bounding.height - 8), w = ctx.measureText(text).width + (full ? 17 : 0)
+        if (!full && b.h < 11) continue  // too thin to hold the text
+        if (taken.some(r => x < r.x + r.w + 4 && r.x < x + w + 4 && Math.abs(r.y - y) < (full ? 16 : 12))) continue
+        taken.push({ x, y, w })
+        if (full) label(ctx, text, x, y, b.color, true)
+        else { ctx.fillStyle = b.color; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(text, x, y) }
       }
       ctx.globalCompositeOperation = under
       return true
@@ -501,25 +522,50 @@ if (typeof klinecharts !== 'undefined') {
     },
   })
 
-  // Horizontal levels from their start time to the right edge, each with its name and price
+  // Horizontal levels from their start time to the right edge, each with its name and price.
+  // A session that is over stops at its end, name at the end of its lines (Francesco 09/12/2026: in Asia the London and
+  // New York lines of the day before stayed across the whole chart)
   const drawLevels = (list, look) => ({ ctx, chart, bounding, xAxis, yAxis }) => {
-    const right = bounding.width, digits = chart.getSymbol()?.pricePrecision ?? 2, labels = []
+    const right = bounding.width, digits = chart.getSymbol()?.pricePrecision ?? 2, labels = [], now = Date.now()
     for (const l of list()) {
       const y = Math.round(yAxis.convertToPixel(l.value)) + .5, x = xOf(xAxis, l.t), [color, dash] = look(l)
-      if (y < 0 || y > bounding.height || x >= right) continue
+      const end = l.kind === 'session' && l.end <= now ? Math.min(right, xAxis.convertTimestampToPixel(l.stop)) : right
+      if (y < 0 || y > bounding.height || x >= end) continue
       ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.setLineDash(dash)
-      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(right, y); ctx.stroke()
-      labels.push({ y: y - 8, text: `${l.label} ${l.value.toFixed(digits)}`, color })
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(end, y); ctx.stroke()
+      labels.push({ y: y - 8, x: end, text: `${l.label} ${l.value.toFixed(digits)}`, color })
     }
     ctx.setLineDash([])
-    for (const l of stack(labels)) label(ctx, l.text, right - 4, l.y, l.color)
+    for (const l of stack(labels)) label(ctx, l.text, l.x === right ? right - 4 : l.x + (OV.pad || 0), l.y, l.color)
     return true
   }
   const LOOK = { day: () => [OV.accent, []], open: () => [OV.accent, [2, 3]], week: () => [OV.fg + 'b3', []], session: () => [OV.fg + '80', [4, 4]],
     or: () => [OV.accent, [6, 3]], adr: () => [OV.fg + 'b3', [1, 3]] }
+  // Session breaks (Francesco 09/12/2026): dashed vertical lines where each shown session starts and ends, its name at the
+  // bottom by the start (the top bar covers the top). Only on sessions that have bars (no weekends) and below the daily timeframe
+  const drawBreaks = ({ ctx, chart, bounding, xAxis }) => {
+    const data = chart.getDataList(), { from, to } = chart.getVisibleRange(), p = chart.getPeriod?.()
+    if (!EXTRA.breaks.length || !data.length || (p && ['day', 'week', 'month'].includes(p.type))) return
+    const t0 = data[Math.max(0, from)].timestamp, t1 = data[Math.min(data.length, to) - 1].timestamp
+    const has = (a, b) => {  // a bar in [a, b)
+      let lo = 0, hi = data.length; while (lo < hi) { const m = (lo + hi) >> 1; data[m].timestamp < a ? lo = m + 1 : hi = m }
+      return lo < data.length && data[lo].timestamp < b
+    }
+    ctx.strokeStyle = OV.fg + '73'; ctx.lineWidth = 1; ctx.setLineDash([3, 4]); ctx.font = FONT; ctx.textBaseline = 'bottom'; ctx.textAlign = 'left'
+    for (const s of sessionBreaks(EXTRA.breaks, EXTRA.sessOff, t0, t1)) {
+      if (s.end < t0 || s.start > t1 || !has(s.start, s.end)) continue
+      for (const t of [s.start, s.end]) {
+        const x = Math.round(xAxis.convertTimestampToPixel(t)) + .5; if (x < 0 || x > bounding.width) continue
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, bounding.height); ctx.stroke()
+        if (t === s.start) { ctx.fillStyle = OV.mfg; ctx.fillText(s.name, x + 3, bounding.height - 4) }
+      }
+    }
+    ctx.setLineDash([])
+  }
+  const drawLiv = drawLevels(() => EXTRA.levels.filter(l => !EXTRA.hide.includes(l.group || l.kind)), l => LOOK[l.kind]())
   klinecharts.registerIndicator({
     name: 'LIV', shortName: 'Livelli', figures: [], calc: blank,
-    draw: drawLevels(() => EXTRA.levels.filter(l => !EXTRA.hide.includes(l.group || l.kind)), l => LOOK[l.kind]()),
+    draw: args => { drawBreaks(args); return drawLiv(args) },
   })
   // calcParams: classic, Fibonacci, Camarilla on/off (1/0); P when any is on. R red, S green, dashes per set
   klinecharts.registerIndicator({
@@ -571,17 +617,27 @@ if (typeof klinecharts !== 'undefined') {
     },
   })
 
-  // Volume profile: one histogram per day, from the day's first bar to the right; value area stronger, POC line
+  // Volume profile: one histogram per day, from the day's first bar to the right; value area stronger, POC line.
+  // It fits the screen (09/12/2026): width = `width`% of the day, at least 80 px (4h: a day is a few candles) and at most
+  // width/2 % of the chart (1m: a day is 1440 candles, it covered everything); a day begun off the left edge starts past
+  // the drawing bar (62 px, as the legends); rows 0 = automatic, 4 to 8 px each at this zoom, in steps of 12 × 2ⁿ so the POC seldom jumps
   let vpMemo = {}
   klinecharts.registerIndicator({
-    name: 'VP', shortName: 'Volume profile', zLevel: -1, calcParams: [24, 70, 30, 5], createTooltipDataSource: NO_PARAMS, figures: [], calc: blank,
+    name: 'VP', shortName: 'Volume profile', zLevel: -1, calcParams: [0, 70, 30, 5], createTooltipDataSource: NO_PARAMS, figures: [], calc: blank,
     draw ({ ctx, bounding, xAxis, yAxis, indicator }) {
-      const [rows, va, width] = indicator.calcParams, [up, dn, pocColor] = indicator.styles.lines.map(l => l.color)
-      const key = [rows, va].join()
-      if (vpMemo.bars !== EXTRA.vpBars || vpMemo.key !== key) vpMemo = { bars: EXTRA.vpBars, key, list: dayProfiles(EXTRA.vpBars, rows, va) }
-      for (const p of vpMemo.list) {
-        const x = xAxis.convertTimestampToPixel(p.t), w = (xAxis.convertTimestampToPixel(p.t + 864e5) - x) * width / 100
-        if (x >= bounding.width || x + w <= 0) continue
+      const [fixed, va, width] = indicator.calcParams, [up, dn, pocColor] = indicator.styles.lines.map(l => l.color)
+      if (vpMemo.bars !== EXTRA.vpBars || vpMemo.va !== va) {
+        vpMemo = { bars: EXTRA.vpBars, va,
+          days: byDay(EXTRA.vpBars).map(([t, bars]) => ({ t, bars, lo: Math.min(...bars.map(b => b.low)), hi: Math.max(...bars.map(b => b.high)) })) }
+      }
+      for (const d of vpMemo.days) {
+        const x0 = xAxis.convertTimestampToPixel(d.t), x1 = xAxis.convertTimestampToPixel(d.t + 864e5), x = Math.max(x0, 62)
+        if (x0 >= bounding.width || x1 <= 0) continue
+        const w = Math.min(x1 - x - 2, bounding.width * width / 200, Math.max((x1 - x0) * width / 100, 80))
+        if (w <= 0) continue
+        let rows = fixed
+        if (!rows) { rows = 12; while (rows < 384 && (yAxis.convertToPixel(d.lo) - yAxis.convertToPixel(d.hi)) / rows > 8) rows *= 2 }
+        const p = (d.cache ??= {})[rows] ??= rangeProfile(d.bars, rows, va)  // per day and row count: zooming back costs nothing
         const max = Math.max(...p.up.map((u, i) => u + p.dn[i])) || 1
         for (let i = 0; i < rows; i++) {
           const y1 = yAxis.convertToPixel(p.lo + (i + 1) * p.step), y2 = yAxis.convertToPixel(p.lo + i * p.step)
@@ -594,7 +650,7 @@ if (typeof klinecharts !== 'undefined') {
         ctx.globalAlpha = 1
         const y = Math.round(yAxis.convertToPixel(p.lo + (p.poc + .5) * p.step)) + .5
         ctx.strokeStyle = pocColor; ctx.lineWidth = indicator.styles.lines[2].size; ctx.setLineDash([])
-        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(Math.min(bounding.width, xAxis.convertTimestampToPixel(p.t + 864e5)), y); ctx.stroke()
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(Math.min(bounding.width, x1), y); ctx.stroke()
       }
       return true
     },
@@ -746,6 +802,12 @@ if (typeof module !== 'undefined' && require.main === module) {
   const n = sessionLevels(night, 0, Date.UTC(2025, 10, 11, 1), [['Notte', 'UTC', '22:00', '02:00']])
   assert.deepStrictEqual(n.map(l => [l.label, l.value, l.group]), [['Notte max', 26, 'Notte'], ['Notte min', 22, 'Notte']])
   assert.strictEqual(n[0].end, Date.UTC(2025, 10, 11, 2))
+  // session breaks: London in winter is UTC; one in summer an hour earlier; a session over midnight ends the next day; off shifts all
+  const br = (t, ss, off = 0) => sessionBreaks(ss, off, t, t).find(x => x.start <= t + off && x.end > t + off)
+  assert.deepStrictEqual(br(Date.UTC(2025, 10, 11, 12), [['Londra', 'Europe/London', '08:00', '17:00']]), { name: 'Londra', start: Date.UTC(2025, 10, 11, 8), end: Date.UTC(2025, 10, 11, 17) })
+  assert.strictEqual(br(Date.UTC(2025, 6, 1, 12), [['Londra', 'Europe/London', '08:00', '17:00']]).start, Date.UTC(2025, 6, 1, 7))
+  assert.strictEqual(br(Date.UTC(2025, 10, 11, 1), [['Notte', 'UTC', '22:00', '02:00']]).end, Date.UTC(2025, 10, 11, 2))
+  assert.strictEqual(br(Date.UTC(2025, 10, 11, 12), [['Londra', 'Europe/London', '08:00', '17:00']], 2 * 36e5).start, Date.UTC(2025, 10, 11, 10))
   assert.deepStrictEqual(vwap([bar(0, 1, 3), bar(1, 3, 3), bar(864e5, 5, 5)]).map(r => r.vwap), [(1 + 3 + 3) / 3, (7 / 3 + 3) / 2, 5])
   assert.deepStrictEqual(vwap([bar(0, 1, 3), bar(1, 3, 3), bar(864e5, 5, 5)], false).map(r => r.vwap), [(1 + 3 + 3) / 3, (7 / 3 + 3) / 2, (7 / 3 + 3 + 5) / 3])
   // pivots: yesterday H 110 L 90 C 100 -> P 100, R1 110, S1 90, R2 120, S2 80, R3 130, S3 70

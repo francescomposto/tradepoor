@@ -131,6 +131,10 @@ async function mt5First () {
     if (!curTab()) state.tab = state.tabs[0].id
     if (!state.vpDefault) { state.tabs.forEach(t => t.view.indicators.includes('VP') || t.view.indicators.push('VP')); state.vpDefault = true }  // on by default, once: switching it off stays off
     Object.assign(state, clone(curTab().view))
+    // Drawings of sheets closed before this start: kept for Riapri while the app was open, dropped now (they were 40% of the file on 03/12/2026)
+    const sets = new Set(state.tabs.map(t => String(t.dset)))
+    const gone = Object.keys(state.drawings).filter(k => k.includes('|') && !sets.has(k.split('|')[0]))
+    if (gone.length) { gone.forEach(k => delete state.drawings[k]); save() }
     $('#mt5Info').hidden = $('#acBtn').parentElement.hidden = !hasMt5; $('#tvBtn').hidden = !hasServer
   }
   applyOwn(); theme(); setAxis(state.axis)

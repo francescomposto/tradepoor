@@ -39,7 +39,7 @@ function editNote (id = selected) {
 function setTool (t, extendData) {
   if (drawing) { const id = drawing; drawing = null; chart.removeOverlay({ id }) }  // drop a half-drawn overlay
   tool = t
-  if (t !== 'cursor') { selected = null; showDrawings(true) }  // the look bar now speaks for the new drawing only
+  if (t !== 'cursor') { selected = null; unhideFor(false, t) }  // the look bar now speaks for the new drawing only
   if (t !== 'cursor') drawing = chart.createOverlay({ name: t, extendData, mode: mode(), ...(state.drawStyle && { styles: drawStyles(state.drawStyle) }), ...handlers })
   closePops(); renderDock(); renderLook()
 }
@@ -132,7 +132,7 @@ function alertHere () {
   const value = mouseY == null ? lastPrice : chart.convertFromPixel({ y: mouseY }, { paneId: 'candle_pane', absolute: true }).value
   if (value == null) return
   const digits = chart.getSymbol()?.pricePrecision ?? 2
-  showDrawings(true)
+  unhideFor(false, 'horizontalStraightLine')
   addSaved({ name: 'horizontalStraightLine', points: [{ timestamp: bars.at(-1).timestamp, value: +value.toFixed(digits) }], extendData: { alert: true } })
   persistSoon()
   if (window.Notification?.permission === 'default') Notification.requestPermission()
@@ -234,10 +234,10 @@ function renderDock () {
       '<path d="M5 3v8a6 6 0 0 0 12 0V3h-4v8a2 2 0 0 1-4 0V3z"/><path d="M5 6h4M13 6h4"/>' + (magnetNow() === 'strong' ? '<path d="M5 3h4v3H5zM13 3h4v3h-4z" fill="currentColor"/>' : '')) +
     ib(`id="undo" ${hist.undo.length ? '' : 'disabled'}`, 'Annulla · Ctrl Z', '<path d="M8 5L4 9l4 4"/><path d="M4 9h9a5 5 0 0 1 0 10H8"/>') +
     ib(`id="redo" ${hist.redo.length ? '' : 'disabled'}`, 'Ripeti · Ctrl Y', '<path d="M14 5l4 4-4 4"/><path d="M18 9H9a5 5 0 0 0 0 10h5"/>') +
-    ib(`id="hide" aria-pressed="${!!state.hideDrawings}"`, state.hideDrawings ? 'Mostra i disegni' : 'Nascondi i disegni',
-      '<path d="M2 11s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="11" cy="11" r="2.5"/>' + (state.hideDrawings ? '<path d="M4 18L18 4"/>' : '')) +
+    ib(`id="hide" aria-haspopup="true" aria-pressed="${!!(state.hideDrawings || state.hideSet?.length)}"`, 'Nascondi i disegni: tutti o solo alcuni',
+      '<path d="M2 11s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="11" cy="11" r="2.5"/>' + (state.hideDrawings || state.hideSet?.length ? '<path d="M4 18L18 4"/>' : '')) +
     ib(`id="lockAll" aria-pressed="${allLocked()}" ${state.drawings[dk()]?.length ? '' : 'disabled'}`, allLocked() ? 'Sblocca tutti i disegni' : 'Blocca tutti i disegni: non si spostano', LOCK) +
-    ib(`id="clear" ${state.drawings[dk()]?.length ? '' : 'disabled'}`, 'Cancella i disegni di questo simbolo', TRASH) + '<hr>' +
+    ib(`id="clear" aria-haspopup="true" ${state.drawings[dk()]?.length ? '' : 'disabled'}`, 'Cancella i disegni di questo simbolo: tutti o solo alcuni', TRASH) + '<hr>' +
     ib('id="fold" aria-expanded="true"', 'Riduci la barra', '<path d="M13 6l-5 5 5 5"/>')
 }
 // Folding: the box closes over its icons (or opens and they fade in), staying centred. Not a view transition: that
@@ -283,15 +283,76 @@ const nextMagnet = () => setMagnet(state.magnet === 'strong' ? false : state.mag
 function flipMagnet (on) { if (magnetFlip === on) return; magnetFlip = on; chart.overrideOverlay({ mode: mode() }); renderDock() }
 $('#tools').onclick = e => {
   const b = e.target.closest('button'); if (!b) return
-  if (b.id === 'clear') { setTool('cursor'); chart.removeOverlay(); return persistDrawings() }  // no confirm: undo brings them back
+  if (b.id === 'clear') return dockMenu(b, e, 'clear')
   if (b.id === 'magnet') return nextMagnet()
   if (b.id === 'undo') return undo()
   if (b.id === 'redo') return redo()
-  if (b.id === 'hide') return showDrawings(!!state.hideDrawings)
+  if (b.id === 'hide') return dockMenu(b, e, 'hide')
   if (b.id === 'lockAll') return lockAll(!allLocked())
   if (b.id === 'all') { e.stopPropagation(); return toggleFly() }
   if (b.id === 'fold') return foldDock()
   setTool(b.dataset.t)
+}
+// Clear and hide by kind (Francesco 09/12/2026: "tutto" was the only choice): all, the user's own, the ones copied from
+// TradingView, or a group of tools. No confirm: undo brings them back. One drawing: right click on it, then Elimina
+function kinds () {  // the drawings of this symbol, counted by origin and by group of tools
+  const n = { all: 0, mine: 0, tv: 0 }
+  for (const o of chart.getOverlays()) if (o.id !== drawing && TOOL[o.name]) { n.all++; n[tvOf[o.id] ? 'tv' : 'mine']++; const k = 'g:' + GROUP_OF[o.name]; n[k] = (n[k] || 0) + 1 }
+  return n
+}
+const KIND_NAME = { all: 'Tutti i disegni', mine: 'Fatti da me', tv: 'Copiati da TradingView' }
+const kindName = k => KIND_NAME[k] || k.slice(2)
+function menuHtml (what) {
+  const n = kinds(), groups = Object.keys(n).filter(k => k.startsWith('g:'))
+  if (what === 'clear') {
+    const item = k => `<button class="item" role="menuitem" data-clear="${k}">${kindName(k)}<span class="sub mono">${n[k]}</span></button>`
+    return '<h3>Cancella su questo simbolo</h3>' + item('all') + (n.tv ? item('mine') + item('tv') : '') +
+      (groups.length > 1 ? '<h3>Per tipo</h3>' + groups.map(item).join('') : '') +
+      (CC_KEYS.some(k => app.state.look[k]) ? '<hr><button class="item" role="menuitem" data-clear="look">Colori delle candele di TradingView<span class="sub">torna il tema</span></button>' : '') +
+      '<p>Uno solo: tasto destro sul disegno · Ctrl Z annulla</p>'
+  }
+  const hidden = k => k === 'all' ? !!state.hideDrawings : (state.hideSet || []).includes(k)
+  const list = ['mine', 'tv', ...new Set([...groups, ...(state.hideSet || []).filter(k => k.startsWith('g:'))])]
+  return '<h3>Nascondi, su tutti i simboli</h3>' + checkItem('data-hide', 'all', kindName('all'), hidden('all')) +
+    list.map(k => checkItem('data-hide', k, kindName(k), hidden(k), n[k] || '')).join('')
+}
+// what: 'clear', 'hide' (next to the button b) or 'drawing' (at the mouse, for the chosen drawing)
+function dockMenu (b, e, what) {
+  e?.stopPropagation()
+  const p = $('#clearPop'), open = !(p.classList.contains('open') && p.dataset.what === what); closePops(); if (!open) return
+  p.dataset.what = what
+  if (what === 'drawing') {
+    const o = chart.getOverlays({ id: selected })[0]; if (!o) return
+    p.innerHTML = `<button class="item" role="menuitem" data-dm="del">Elimina<span class="sub mono">Canc</span></button>` +
+      `<button class="item" role="menuitem" data-dm="lock">${o.lock ? 'Sblocca' : 'Blocca'}</button>`
+    p.style.left = mouseAt[0] + 'px'; p.style.top = mouseAt[1] + 'px'
+  } else {
+    p.innerHTML = menuHtml(what)
+    const r = b.getBoundingClientRect(); p.style.left = r.right + 12 + 'px'; p.style.top = r.top - 6 + 'px'
+  }
+  p.classList.add('open')
+  const r = p.getBoundingClientRect()  // inside the window
+  if (r.bottom > innerHeight - 8) p.style.top = Math.max(8, innerHeight - 8 - r.height) + 'px'
+  if (r.right > innerWidth - 8) p.style.left = Math.max(8, innerWidth - 8 - r.width) + 'px'
+}
+const drawingMenu = () => dockMenu(null, null, 'drawing')
+function clearKind (k) {
+  setTool('cursor')
+  if (k === 'look') {
+    const w = SIDE ? parent : window  // the candle colours belong to the first chart
+    w.state.look = {}; w.theme(); redraw('FVG'); w.save(); return say('Colori delle candele del tema')
+  }
+  for (const o of chart.getOverlays()) if (o.id !== drawing && inSet(k, !!tvOf[o.id], o.name)) chart.removeOverlay({ id: o.id })
+  persistDrawings(); say(`Cancellati: ${kindName(k).toLowerCase()} · Ctrl Z li riporta`)
+}
+$('#clearPop').onclick = e => {
+  const b = e.target.closest('[data-clear], [data-hide], [data-dm]'); if (!b) return
+  const d = b.dataset
+  if (d.clear) { closePops(); return clearKind(d.clear) }
+  if (d.dm) { closePops(); return d.dm === 'del' ? chart.removeOverlay({ id: selected }) : toggleLock() }
+  if (d.hide === 'all') state.hideDrawings = !state.hideDrawings
+  else { const s = state.hideSet || []; state.hideSet = s.includes(d.hide) ? s.filter(x => x !== d.hide) : [...s, d.hide] }
+  applyHide(); $('#clearPop').innerHTML = menuHtml('hide'); $(`#clearPop [data-hide="${d.hide}"]`).focus()
 }
 $('#fly').onclick = e => {
   const b = e.target.closest('button'); if (!b) return
@@ -308,7 +369,9 @@ const pops = [['#tfBtn', '#tfPop'], ['#indBtn', '#indPop'], ['#typeBtn', '#typeP
 function closePops () {
   pops.forEach(([b, p]) => { $(p).classList.remove('open'); $(b).setAttribute('aria-expanded', false) })
   if ($('#fly').classList.contains('open')) { $('#fly').classList.remove('open'); renderDock() }
-  if (indEdit || indQ) { indEdit = null; indQ = ''; renderInd() }  // the indicator menu opens on its whole list again
+  $('#clearPop').classList.remove('open')
+  if (indEdit || indQ) { indEdit = null; indQ = ''; renderInd() }
+  if (tfEdit) { tfEdit = false; renderControls() }  // the indicator menu opens on its whole list again
 }
 pops.forEach(([b, p]) => $(b).addEventListener('click', e => {
   const open = !$(p).classList.contains('open'); closePops()
@@ -368,7 +431,7 @@ $('#drawFile').onchange = async e => {
     d.points.every(p => Number.isFinite(p?.timestamp) && (p.value == null || Number.isFinite(p.value)))
   const good = Array.isArray(list) ? list.filter(ok) : []
   if (!good.length) return say('File non valido: nessun disegno da importare')
-  showDrawings(true)
+  showDrawings()
   for (const { name, points, extendData, styles, lock, tf } of good) addSaved({ name, points: points.map(p => ({ timestamp: p.timestamp, value: p.value })), extendData, styles, lock, tf: typeof tf === 'string' ? tf : undefined })
   persistSoon()
   say(`Importati ${good.length} disegni` + (good.length < list.length ? ` (${list.length - good.length} scartati)` : '') + ' · Ctrl Z per toglierli')
@@ -434,7 +497,7 @@ function fromTv ({ type, state: s, points, below, zorder }, bar, off, dec) {
   const look = { color: rgbOf(s.linecolor || s.lineColor || s.color)[0], size: Math.min(s.linewidth || s.lineWidth || 1, 4),
     dash: { 1: 'dot', 2: 'dash' }[s.linestyle ?? s.lineStyle] || 'solid' }
   const text = (s.text || '').trim()
-  const make = (name, p = pts, extra = {}, extendData = text ? { note: text } : undefined) => ({ name, points: p, extendData, styles: drawStyles({ ...look, ...extra }), ...(s.frozen && { lock: true }), ...(below && { under: Math.min(zorder || -1, -1) }) })
+  const make = (name, p = pts, extra = {}, extendData = text ? { note: text } : undefined) => ({ name, tv: true, points: p, extendData, styles: drawStyles({ ...look, ...extra }), ...(s.frozen && { lock: true }), ...(below && { under: Math.min(zorder || -1, -1) }) })
   const two = pts.length >= 2
   switch (type) {
     case 'TrendLine': { const l = s.extendLeft, r = s.extendRight
@@ -503,7 +566,7 @@ async function copyTv (url) {
     const made = drawings.map(d => [d.type, fromTv(d, MS[state.last.tf], off, decimals)]), ok = made.filter(m => m[1]).map(m => m[1])
     const miss = Object.entries(made.filter(m => m[1] === null).reduce((n, [t]) => ({ ...n, [t]: (n[t] || 0) + 1 }), {})).map(([t, n]) => `${n} ${t}`)
     if (!ok.length) return say(`Nessun disegno da copiare in questo link${miss.length ? ' (saltati: ' + miss.join(', ') + ')' : ''}.`, 'tv')
-    lookTv(look); showDrawings(true); setTool('cursor'); ok.forEach(addSaved); persistSoon()
+    lookTv(look); showDrawings(); setTool('cursor'); ok.forEach(addSaved); persistSoon()
     say(`Copiati ${ok.length} disegni di ${symbol || 'TradingView'} su ${state.last.symbol}, con tema e colori delle candele di TradingView` + (miss.length ? ` · saltati: ${miss.join(', ')}` : '') +
       ` · ${snapped} punti agganciati alle candele, gli altri hanno i prezzi di TradingView${snapErr} · Ctrl Z annulla`, 'tv', ['OK', () => {}])
   } catch (e) { say('TradingView: ' + e.message, 'tv', ['OK', () => {}]) }

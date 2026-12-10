@@ -4,6 +4,7 @@ const checkItem = (attr, k, label, on, sub = '') => `<button class="item" role="
   <span class="check"><svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="var(--primary-foreground)" stroke-width="2"><path d="M2.5 6.5l2.5 2.5 4.5-6"/></svg></span>
   ${label}<span class="sub mono">${sub}</span></button>`
 
+const CC_KEYS = ['up', 'down', 'upBorder', 'downBorder', 'upWick', 'downWick']
 function renderControls () {
   const { source, symbol, tf, type } = state.last
   $('#symbolName').textContent = symbol || 'Scegli un simbolo'
@@ -14,14 +15,21 @@ function renderControls () {
   renderTabs()
   const tfBtn = k => `<button data-k="${k}" aria-pressed="${k === tf}">${tfLabel(k)}</button>`
   const mine = SRC[source].tfs
-  $('#tfs').innerHTML = mine.filter(k => BAR_TFS.includes(k) || k === tf).map(tfBtn).join('')  // the chosen one stays visible
-  $('#tfPop').innerHTML = [['Secondi', 'second'], ['Minuti', 'minute'], ['Ore', 'hour'], ['Giorni, settimane, mesi', 'day week month']]
+  $('#tfs').innerHTML = mine.filter(k => state.tfBar.includes(k) || k === tf).map(tfBtn).join('')  // the chosen one stays visible
+  // tfEdit: the menu picks the bar's timeframes (pressed = in the bar) instead of the chart's
+  const pick = k => `<button data-kf="${k}" aria-pressed="${state.tfBar.includes(k)}">${tfLabel(k)}</button>`
+  $('#tfPop').innerHTML = (tfEdit ? '<p>Scegli quelli da tenere nella barra in alto</p>' : '') +
+    [['Secondi', 'second'], ['Minuti', 'minute'], ['Ore', 'hour'], ['Giorni, settimane, mesi', 'day week month']]
     .map(([title, units]) => [title, mine.filter(k => units.includes(TFS[k][0]))]).filter(g => g[1].length)
-    .map(([title, list]) => `<h3>${title}</h3><div class="seg wrap">${list.map(tfBtn).join('')}</div>`).join('')
+    .map(([title, list]) => `<h3>${title}</h3><div class="seg wrap">${list.map(tfEdit ? pick : tfBtn).join('')}</div>`).join('') +
+    `<hr><button class="item" data-tf-edit>${tfEdit ? 'Fatto' : 'Scegli quelli della barra'}</button>`
   $('#typePop').innerHTML = '<h3>Tipo di grafico</h3>' + Object.entries(TYPES).map(([k, label]) => checkItem('data-y', k, label, k === type)).join('') +
     '<h3>Scala</h3><div class="seg wrap">' + Object.entries(AXES).map(([k, label]) => `<button data-ax="${k}" aria-pressed="${k === state.axis}">${label}</button>`).join('') + '</div>' +
-    '<h3>Colori candele</h3>' + [['up', 'Rialzo'], ['down', 'Ribasso']].map(([k, label]) => `<label class="prm"><input type="color" data-cc="${k}" value="${OV[k]}">${label}</label>`).join('') +
-    (state.look.up || state.look.down ? '<button class="item" data-cc-reset>Colori del tema</button>' : '') +
+    // body, border and wick of each side; a border or wick not chosen follows its body (09/12/2026)
+    '<h3>Colori candele</h3><div class="cc"><span></span><span>Corpo</span><span>Bordo</span><span>Ombra</span>' +
+      [['up', 'Rialzo'], ['down', 'Ribasso']].map(([k, label]) => `<span>${label}</span>` + [k, k + 'Border', k + 'Wick'].map((c, i) =>
+        `<input type="color" data-cc="${c}" value="${state.look[c] || OV[k]}" aria-label="${label}: ${['corpo', 'bordo', 'ombra'][i]}">`).join('')).join('') + '</div>' +
+    (CC_KEYS.some(k => state.look[k]) ? '<button class="item" data-cc-reset>Colori del tema</button>' : '') +
     (SIDE ? '' : '<hr><button class="item" data-look-reset>Aspetto iniziale<span class="sub">colori, indicatori, scala</span></button>')
   renderInd()
   $('#legendBtn').setAttribute('aria-pressed', legendOn())
@@ -46,7 +54,14 @@ const indItem = ([name, label]) => {
 // Which gaps to show; timeframes below the chart's cannot be computed from it
 const fvgRow = () => '<div class="seg wrap" id="fvgTfs" role="group" aria-label="Timeframe degli FVG">' + FVG_TFS.map(k => `<button data-f="${k}" aria-pressed="${state.fvgTfs.includes(k)}" ${
   SRC[state.last.source].tfs.includes(k) && MS[k] >= MS[state.last.tf] ? '' : 'disabled'}>${tfLabel(k)}</button>`).join('') + '<button data-f="all">Tutti</button></div>'
-$('#tfs').onclick = $('#tfPop').onclick = e => { const b = e.target.closest('[data-k]'); if (b) { state.last.tf = b.dataset.k; closePops(); load() } }
+let tfEdit = false
+$('#tfs').onclick = $('#tfPop').onclick = e => {
+  const b = e.target.closest('[data-k], [data-kf], [data-tf-edit]'); if (!b) return
+  if ('tfEdit' in b.dataset) { tfEdit = !tfEdit; return renderControls() }
+  const k = b.dataset.kf
+  if (k) { state.tfBar = state.tfBar.includes(k) ? state.tfBar.filter(x => x !== k) : [...state.tfBar, k]; save(); return renderControls() }
+  state.last.tf = b.dataset.k; closePops(); load()
+}
 const AXES = { normal: 'Normale', logarithm: 'Logaritmica', percentage: 'Percentuale' }
 const setAxis = name => chart.overrideYAxis({ paneId: 'candle_pane', name, inside: true, createTicks: denseTicks })
 // The library puts about 8 numbers on the price scale; we want one every ~30 px. Steps 1, 2, 2.5, 5 × 10^n, never finer
@@ -121,7 +136,7 @@ const SETTINGS = {
   FIG: { fields: ['Pivot (testa e spalle)', 'Spalle entro ATR ×'], def: [5, 1, 1, 1, 1, 1], ints: [0],
     flags: [[2, 'E: engulfing'], [3, 'SM/SS: stella del mattino e della sera'], [4, '3S/3C: tre soldati bianchi, tre corvi neri'], [5, 'T&S: testa e spalle']],
     lines: ['Rialzo', 'Ribasso'], colors: () => [OV.up, OV.down] },
-  VP: { fields: ['Righe', 'Area di valore %', 'Larghezza %', 'Giorni'], def: [24, 70, 30, 5], lines: ['Acquisti', 'Vendite', 'POC'], int: true,
+  VP: { fields: ['Righe (0 = automatiche)', 'Area di valore %', 'Larghezza %', 'Giorni'], def: [0, 70, 30, 5], zero: [0], lines: ['Acquisti', 'Vendite', 'POC'], int: true,
     colors: () => [OV.up, OV.down, OV.accent] },
   STOCH: { fields: ['Periodo', 'Media %K', 'Media %D'], def: [14, 3, 3], lines: ['%K', '%D'], int: true },
   SRSI: { fields: ['RSI', 'Stocastico', 'Media %K', 'Media %D'], def: [14, 14, 3, 3], lines: ['%K', '%D'], int: true },
@@ -162,7 +177,7 @@ function indEditor (name) {
   if (s.own) return head + s.own() + foot
   const { params, colors, width } = indConf(name)
   const color = i => `<input type="color" data-c="${i}" value="${colors[i] || lineColors()[i % LIB_COLORS.length]}" aria-label="Colore ${i + 1}">`
-  const num = (i, title) => `<label class="prm">${title}<input type="number" data-p="${i}" value="${params[i]}" min="${whole(s, i) ? 1 : s.zero?.includes(i) ? 0 : 0.1}" step="${whole(s, i) ? 1 : 'any'}"></label>`
+  const num = (i, title) => `<label class="prm">${title}<input type="number" data-p="${i}" value="${params[i]}" min="${s.zero?.includes(i) ? 0 : whole(s, i) ? 1 : 0.1}" step="${whole(s, i) ? 1 : 'any'}"></label>`
   let body = ''
   if (s.list) body = '<h3>Linee</h3>' + params.map((p, i) => `<div class="prm">${color(i)}${num(i, s.list)}${
     params.length > 1 ? `<button class="ib star" data-del="${i}" aria-label="Togli la linea ${i + 1}">×</button>` : ''}</div>`).join('') +
@@ -176,12 +191,16 @@ function indEditor (name) {
 const redraw = name => chart.overrideIndicator({ name, extendData: Date.now() })
 function applyOwn () {  // FVG and LIV read their settings from EXTRA (indicators.js)
   EXTRA.fvgColors = state.indSet.FVG?.colors || null
+  EXTRA.fvgNames = { true: 'full', false: 'tf' }[state.indSet.FVG?.names] ?? state.indSet.FVG?.names ?? 'tf'
   const L = state.indSet.LIV || {}
   EXTRA.hide = [...(L.hide || []), ...OPT_SESSIONS.filter(k => !(L.show || []).includes(k))]
+  EXTRA.breaks = L.breaks ? sessionsNow().filter(x => !EXTRA.hide.includes(x[0])) : []
 }
 function fvgEditor () {
   const [up, down] = EXTRA.fvgColors || fvgDefault()
-  return '<h3>Colori</h3>' + [up, down].map((c, i) => `<label class="prm"><input type="color" data-fc="${i}" value="${c}">${['Rialzo', 'Ribasso'][i]}</label>`).join('')
+  return '<h3>Colori</h3>' + [up, down].map((c, i) => `<label class="prm"><input type="color" data-fc="${i}" value="${c}">${['Rialzo', 'Ribasso'][i]}</label>`).join('') +
+    '<h3>Scritte sulle zone</h3><div class="seg wrap">' + [['none', 'Nessuna'], ['tf', 'Timeframe'], ['full', 'Completa']]
+      .map(([k, l]) => `<button data-fn="${k}" aria-pressed="${EXTRA.fvgNames === k}">${l}</button>`).join('') + '</div>'
 }
 // Session hours in each city's own clock; a session may end after midnight
 const sessionsNow = () => SESSIONS.map(([n, zone, from, to]) => [n, zone, ...(state.indSet.LIV?.hours?.[n] || [from, to])])
@@ -193,7 +212,7 @@ function livEditor () {
   return '<h3>Livelli</h3>' + [['day', 'Ieri: massimo e minimo'], ['open', 'Apertura del giorno'], ['week', 'Settimana scorsa'], ['adr', 'ADR: range medio di 14 giorni']].map(([k, l]) => checkItem('data-lv', k, l, on(k))).join('') +
     '<h3>Opening range</h3>' + [['OR Londra', 'Londra, dalle 08:00'], ['OR NY', 'New York, dalle 09:30']].map(([k, l]) => checkItem('data-lv', k, l, on(k))).join('') +
     '<div class="seg wrap">' + [15, 30].map(m => `<button data-orm="${m}" aria-pressed="${m === orMinutes()}">${m} minuti</button>`).join('') + '</div>' +
-    '<h3>Sessioni · ora della città</h3>' + sessionsNow().map(([n, , from, to]) => `<div class="row">${checkItem('data-lv', n, n, on(n))}` +
+    '<h3>Sessioni · ora della città</h3>' + checkItem('data-br', 1, 'Linee verticali di inizio e fine', !!state.indSet.LIV?.breaks) + sessionsNow().map(([n, , from, to]) => `<div class="row">${checkItem('data-lv', n, n, on(n))}` +
       `<input type="time" data-lt="${n}:0" value="${from}" aria-label="${n}: inizio"><input type="time" data-lt="${n}:1" value="${to}" aria-label="${n}: fine"></div>`).join('')
 }
 function setOwn (name, change) { state.indSet = { ...state.indSet, [name]: { ...state.indSet[name], ...change } }; applyOwn(); redraw(name); save() }
@@ -218,7 +237,7 @@ function applyIndicator (name, on) {
   main ? chart.createIndicator({ ...indOptions(name), paneId: 'candle_pane' }, true) : chart.createIndicator(indOptions(name))
 }
 $('#indPop').onclick = e => {
-  const ed = e.target.closest('[data-set], [data-back], [data-add], [data-del], [data-w], [data-reset], [data-lv], [data-fl], [data-orm]')
+  const ed = e.target.closest('[data-set], [data-back], [data-add], [data-del], [data-w], [data-reset], [data-lv], [data-fl], [data-orm], [data-fn], [data-br]')
   if (ed) {
     const d = ed.dataset, name = indEdit, c = name && indConf(name), own = state.indSet[name]?.colors  // own: colours picked by the user
     if (d.set) indEdit = d.set
@@ -228,6 +247,8 @@ $('#indPop').onclick = e => {
     else if (d.w) setIndConf(name, { width: +d.w })
     else if (d.fl) setIndConf(name, { params: c.params.map((p, i) => i === +d.fl ? +!p : p) })
     else if (d.lv) { const k = OPT_SESSIONS.includes(d.lv) ? 'show' : 'hide', list = state.indSet.LIV?.[k] || []; setOwn('LIV', { [k]: list.includes(d.lv) ? list.filter(x => x !== d.lv) : [...list, d.lv] }) }
+    else if (d.fn) setOwn('FVG', { names: d.fn })
+    else if (d.br) setOwn('LIV', { breaks: !state.indSet.LIV?.breaks })
     else if (d.orm) { setOwn('LIV', { orMin: +d.orm }); refreshExtras() }
     else if ('reset' in d && SETTINGS[name].own) { delete state.indSet[name]; applyOwn(); redraw(name); save(); refreshExtras() }
     else if ('reset' in d) { delete state.indSet[name]; const cs = indConf(name).colors; chart.overrideIndicator({ ...indOptions(name), styles: { lines: lineColors().map((color, i) => ({ color: cs[i] || color, size: 1 })) } }); save() }
@@ -381,6 +402,7 @@ async function refreshExtras () {
       // the cached 5m candle may be older than the live price: an open session keeps the high/low tick() saw
       const seen = Object.fromEntries(EXTRA.levels.map(l => [l.label + l.t, l.value]))
       const off = m5.length && source === 'mt5' ? brokerOffset(m5) : 0
+      EXTRA.sessOff = off  // the session breaks use it too
       EXTRA.levels = [...priorLevels(d1, dayDone), ...adrLevels(d1, dayDone),
         ...(m5.length ? [...sessionLevels(m5, off, Date.now(), sessionsNow()), ...openingRanges(m5, off, Date.now(), orMinutes())] : [])]
         .map(l => l.end > Date.now() && (l.label + l.t) in seen ? { ...l, value: (l.dir > 0 ? Math.max : Math.min)(l.value, seen[l.label + l.t]) } : l)

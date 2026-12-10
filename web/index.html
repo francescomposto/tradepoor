@@ -16,7 +16,8 @@
   /* Ardesia, scuro */
   --background: #121820; --foreground: #e6eaef; --card: #1a212b; --muted: #212a35;
   --muted-foreground: #94a0ae; --border: #232c38; --primary: #5b9dff; --primary-foreground: #121820;
-  --up: #2bb89a; --down: #e8575c; --success: #2bb89a; --destructive: #e8575c;
+  /* 09/12/2026: brighter (Francesco: the old ones were "spenti, retro"); candles may differ from the text colours */
+  --up: #16c784; --down: #ff4d5e; --success: #16c784; --destructive: #ff4d5e; --candle-up: var(--up); --candle-down: var(--down);
   --radius: 8px; --radius-card: 12px; --dur: 150ms;
   --ease-in-soft: cubic-bezier(.4, 0, 1, 1); --ease-out-soft: cubic-bezier(.22, 1, .36, 1);  /* closing speeds up, opening lands softly */
   --shadow: 0 1px 2px rgb(0 0 0 / .3), 0 8px 24px rgb(0 0 0 / .35);
@@ -30,6 +31,7 @@
   --background: #e3e8ee; --foreground: #18202a; --card: #eef2f6; --muted: #d5dce4;
   --muted-foreground: #47525f; --border: #c3ccd7; --primary: #0060c0; --primary-foreground: #eef2f6;
   --up: #11735f; --down: #b3383d; --success: #11735f; --destructive: #b3383d;
+  --candle-up: #00805f; --candle-down: #d92d3a;  /* brighter than the text ones, still 4:1 on the background */
   --shadow: 0 1px 2px rgb(16 24 40 / .08), 0 8px 24px rgb(16 24 40 / .10);
 }
 :root[data-theme="light"] #themeBtn .sun, :root:not([data-theme="light"]) #themeBtn .moon { display: none; }
@@ -98,8 +100,10 @@ label.prm { cursor: pointer; }
   width: 72px; height: 28px; margin-left: auto; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius);
   background: var(--muted); color: inherit; font: 500 12px var(--font-mono); text-align: right;
 }
-.prm input[type="color"], #look input[type="color"] { width: 22px; height: 22px; flex: none; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: none; cursor: pointer; }
-.prm input[type="color"]::-webkit-color-swatch-wrapper, #look input[type="color"]::-webkit-color-swatch-wrapper { padding: 2px; }
+.cc { display: grid; grid-template-columns: auto repeat(3, 1fr); align-items: center; justify-items: center; gap: 6px 8px; padding: 4px 10px 8px; font-size: 12px; color: var(--muted-foreground); }
+.cc > span:nth-child(4n+1) { justify-self: start; color: var(--foreground); font-size: 14px; }
+.prm input[type="color"], .cc input[type="color"], #look input[type="color"] { width: 22px; height: 22px; flex: none; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: none; cursor: pointer; }
+.prm input[type="color"]::-webkit-color-swatch-wrapper, .cc input::-webkit-color-swatch-wrapper, #look input[type="color"]::-webkit-color-swatch-wrapper { padding: 2px; }
 .prm input[type="color"]::-webkit-color-swatch, #look input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 3px; }
 .row input[type="time"] {
   width: 84px; height: 28px; flex: none; padding: 0 6px; border: 1px solid var(--border); border-radius: var(--radius);
@@ -123,6 +127,7 @@ div.prm label.prm { flex: 1; padding: 0; }
 #fly { position: fixed; top: 0; right: auto; width: min(1050px, calc(100vw - 80px)); max-height: calc(100vh - 24px); overflow-y: auto; transform: translateX(-4px); }
 #fly .cols { columns: 240px; column-gap: 6px; }  /* inside: a multicolumn box with a height limit adds columns sideways, this one grows and #fly scrolls */
 #fly.open { transform: none; }
+#clearPop { position: fixed; right: auto; transform-origin: top left; }
 #fly section { break-inside: avoid; padding-bottom: 6px; }
 /* narrow or low windows: one scrolling column (columns that do not fit would spill sideways) */
 @media (max-width: 720px), (max-height: 620px) { #fly { width: min(300px, calc(100vw - 80px)); } #fly .cols { columns: auto; } }
@@ -260,7 +265,7 @@ body.side .panel, body.side #sheets, body.side #menu .pop-wrap:has(#wlBtn, #acBt
 #msg .act:hover { background: var(--border); }
 
 /* Clean screen: only the chart, the symbol, the drawing dock and one way back */
-body.clean #status { opacity: 0; visibility: hidden; }
+body.clean #status, #status.quiet { opacity: 0; visibility: hidden; }
 body.clean { --wl: 0px; --foot: 0px; }
 body.clean #wl, body.clean #ac { display: none; }
 body.clean #tfs, body.clean #tfWrap, body.clean #menu .pop-wrap:not(.keep) { display: none; }
@@ -386,6 +391,7 @@ dialog .go { flex: none; height: 30px; padding: 0 14px; border: 0; border-radius
 
 <nav class="island" id="tools" aria-label="Strumenti di disegno"></nav>
 <div class="pop" id="fly" role="menu" aria-label="Tutti gli strumenti"></div>
+<div class="pop" id="clearPop" role="menu" aria-label="Cancella"></div>
 <div class="island" id="look" role="toolbar" aria-label="Aspetto del disegno" hidden></div>
 <div class="island" id="replay" role="toolbar" aria-label="Replay" hidden>
   <button class="ib" id="rpPlay"></button>

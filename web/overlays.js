@@ -450,7 +450,11 @@ for (const name of klinecharts.getSupportedOverlays().filter(n => !NEEDS_TEXT.in
   const base = new (klinecharts.getOverlayClass(name))()
   const tpl = Object.fromEntries(Object.entries(base).filter(([k, v]) => typeof v === 'function' || k === 'totalStep' || k === 'drawingMode' || k.startsWith('need')))
   klinecharts.registerOverlay({ ...tpl, name, createPointFigures: a => {
-    const figs = [base.createPointFigures?.(a) ?? []].flat(), c = a.coordinates, e = a.overlay.extendData
+    const c = a.coordinates, e = a.overlay.extendData, [p0, p1] = a.overlay.points
+    // a horizontal ray whose two points share one candle (drawn or copied on 1m, seen on 4h) went left, away from the
+    // price: its times say the side
+    const sameBar = name === 'horizontalRayLine' && c[1] && c[0].x === c[1].x && p1?.timestamp > p0.timestamp
+    const figs = [base.createPointFigures?.(sameBar ? { ...a, coordinates: [c[0], { ...c[1], x: c[0].x + 1 }] } : a) ?? []].flat()
     if (!c.length) return figs
     if (e?.axis)  // at the right edge like the other labels (OV.pad: room for the price scale while it shows)
       figs.push({ type: 'text', ignoreEvent: true, attrs: { x: a.bounding.width - (OV.pad || 0) - 2, y: c[0].y, align: 'right', baseline: 'middle',
