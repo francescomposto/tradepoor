@@ -152,8 +152,8 @@ let tool = 'cursor', drawing = null, selected = null, lastOk = 0, digits = 2  //
 // --- Data ----------------------------------------------------------------------
 async function get (url, body) {
   const r = await fetch(url, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {})
-  const j = await r.json()
-  if (!r.ok) throw Object.assign(new Error(j.error || j.msg || r.statusText), { api: r.status !== 503 })  // api: the server answered, retrying will not help (503: MT5 still downloading)
+  const j = await r.json().catch(e => { if (r.ok) throw e; return {} })  // an error page in HTML (Lighter's 503, 13/12/2026)
+  if (!r.ok) throw Object.assign(new Error(j.error || j.msg || `Fonte non disponibile (${r.status})`), { api: r.status !== 503 })  // api: the server answered, retrying will not help (503: MT5 still downloading)
   return j
 }
 const decimals = tick => (tick.replace(/0+$/, '').split('.')[1] || '').length
@@ -248,20 +248,20 @@ function ok () {
   // ponytail: MT5 before its broker clock is known (mt5Offset) reads UTC, behind the broker: never says closed
   const idle = cur && !replay ? srcNow() - cur.timestamp - MS[state.last.tf] : 0
   if (replay) status(false, 'Replay · non in diretta')
-  else if (idle > 3e5) status(false, 'Mercato fermo · nessun prezzo nuovo da ' + (idle < 36e5 ? Math.round(idle / 6e4) + ' min' : Math.round(idle / 36e5) + ' ore'))
+  else if (idle > 3e5) status(false, 'Mercato fermo da ' + (idle < 36e5 ? Math.round(idle / 6e4) + ' min' : Math.round(idle / 36e5) + ' ore'))
   else status(true, 'In diretta · ' + new Date().toLocaleTimeString('it-IT'))
 }
-const calm = matchMedia('(prefers-reduced-motion: reduce)')
 let lastPrice = null
 function tick (p) {
   if (p == null) return
   $('#priceText').textContent = p.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })  // same format as the chart scale
   if (!replay && lastPrice != null && p !== lastPrice) checkAlerts(lastPrice, p)
-  if (lastPrice != null && p !== lastPrice) {  // direction: arrow and colour, never colour alone
+  // direction: arrow and colour, never colour alone. No background flash: with 2-4 prices a second it never stopped
+  // and repainted the screen 60 times a second (12/12/2026, full screen: page 10% -> 4% CPU, GPU 8% -> 3%)
+  if (lastPrice != null && p !== lastPrice) {
     const up = p > lastPrice
     $('#price').dataset.dir = up ? 'up' : 'down'
     $('#priceDir').textContent = up ? '▲' : '▼'
-    if (!calm.matches) $('#price').animate([{ background: `color-mix(in srgb, var(--${up ? 'up' : 'down'}) 22%, transparent)` }, { background: 'transparent' }], 600)
   }
   lastPrice = p
   const now = Date.now()  // a session still open: the live price can make a new high or low
@@ -272,7 +272,9 @@ function tick (p) {
 klinecharts.registerLocale('it-IT', { time: 'Ora: ', open: 'Apert.: ', high: 'Max: ', low: 'Min: ', close: 'Chius.: ', volume: 'Vol.: ',
   change: 'Var.: ', turnover: 'Contr.: ', second: 's', minute: 'm', hour: 'h', day: 'g', week: 'sett.', month: 'mese', year: 'anno' })
 // The price scale is drawn inside the chart, over its right edge: no column apart (see "Price scale" below)
-const chart = klinecharts.init('chart', { locale: 'it-IT', layout: { yAxis: { inside: true } } })
+// barSpaceLimit: the library stops zooming out at 1 px a candle; 0.3 fits about 3x more (Francesco 13/12/2026: 1m got
+// too tight to see a whole move). Older bars load by themselves as the view widens
+const chart = klinecharts.init('chart', { locale: 'it-IT', layout: { yAxis: { inside: true }, barSpaceLimit: { min: 0.3, max: 50 } } })
 // Drawings with zLevel < 0 (copied from TradingView, where they sit under the candles) go under the candles and the
 // indicators, as there. The library paints the price pane on two canvases: grid, candles and indicators on the main one,
 // every drawing on a layer above it. While some drawing goes under, the main canvas keeps only the grid; candles and
@@ -360,12 +362,12 @@ function theme () {
     indicator: { tooltip: { showRule: legendOn() ? 'always' : 'none', offsetLeft: 62, title: { color: mfg, size: 11 }, legend: { size: 11 } },
       // volume and other bars: the candle colours, softened (the library's own are loud, and the same in both themes)
       bars: [{ style: 'fill', borderStyle: 'solid', borderSize: 1, borderDashedValue: [2, 2], upColor: up + '73', downColor: down + '73', noChangeColor: mfg + '73' }] },
-    xAxis: { axisLine: { show: false }, tickLine: { show: false }, tickText: text },
+    xAxis: { axisLine: { show: false }, tickLine: { show: false }, tickText: { ...text, marginStart: 3, marginEnd: 3 } },  // a thinner time axis (13/12/2026)
     yAxis: { axisLine: { show: false }, tickLine: { show: false }, tickText: text },
     separator: { color: border },
     crosshair: {
       horizontal: { line: { color: mfg }, text: { backgroundColor: card, borderColor: border, color: fg } },
-      vertical: { line: { color: mfg }, text: { backgroundColor: card, borderColor: border, color: fg } },
+      vertical: { line: { color: mfg }, text: { backgroundColor: card, borderColor: border, color: fg, size: 11, paddingTop: 2, paddingBottom: 2 } },  // its label sets the time axis height too
     },
     overlay: {
       line: { color: accent }, point: { color: accent, borderColor: accent + '55', activeColor: accent, activeBorderColor: accent + '55' },

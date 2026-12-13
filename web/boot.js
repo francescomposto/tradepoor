@@ -140,7 +140,7 @@ async function mt5First () {
   applyOwn(); theme(); setAxis(state.axis)
   chart.setStyles({ candle: { type: candleType(state.last.type) } })
   state.indicators.forEach(n => applyIndicator(n, true)); applyCmp()
-  renderDock(); wlSync(); acSync(); if (!SIDE) renderSplit()
+  renderDock(); renderFolds(); wlSync(); acSync(); if (!SIDE) renderSplit()
   load()
 })()
 addEventListener('resize', () => { narrow(); chart.resize() })

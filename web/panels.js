@@ -377,7 +377,7 @@ function narrow () {
   const b = document.body.classList, was = b.contains('narrow')
   let on = innerWidth <= (SIDE ? 900 : 720) || !!state.split
   if (!on) {  // or the menu would cover the top bar (timeframes included): measured with the wide layout
-    b.remove('narrow'); $('#bar').classList.remove('tight1', 'tight2')
+    b.remove('narrow'); if (!state.barMin) $('#bar').classList.remove('tight1', 'tight2')
     on = $('#bar').getBoundingClientRect().right + 8 > $('#menu').getBoundingClientRect().left
   }
   b.toggle('narrow', on); if (on !== was) theme()  // theme: legends move
@@ -386,9 +386,20 @@ function narrow () {
 // The top bar never scrolls: when it does not fit, it drops the source tag, then shows the timeframes in the menu only
 function fitBar () {
   const bar = $('#bar'); bar.classList.remove('tight1', 'tight2')
+  if (state.barMin) return bar.classList.add('tight1', 'tight2')  // folded by its arrow: timeframes in the menu
   const over = () => $('#tfWrap').getBoundingClientRect().right > bar.getBoundingClientRect().right + 1  // not scrollWidth: the hidden menu counts there
   for (const c of ['tight1', 'tight2']) { if (!over()) break; bar.classList.add(c) }
 }
+// The arrows of the top bar and of the menu fold them (Francesco 13/12/2026: more room); kept in state.barMin, menuMin
+function renderFolds () {
+  $('#menu').classList.toggle('min', !!state.menuMin)
+  for (const [b, min, open, close] of [['#barFold', state.barMin, 'Mostra i timeframe', 'Riduci la barra: timeframe nel menu'], ['#menuFold', state.menuMin, 'Mostra il menu', 'Riduci il menu']]) {
+    const el = $(b); el.setAttribute('aria-expanded', !min); el.ariaLabel = el.dataset.tip = min ? open : close
+  }
+  narrow()
+}
+$('#barFold').onclick = () => { state.barMin = !state.barMin; renderFolds(); save() }
+$('#menuFold').onclick = () => { state.menuMin = !state.menuMin; closePops(); renderFolds(); save() }
 function renderSplit () {
   document.body.classList.toggle('split', !!state.split); narrow(); $('#splitBtn').setAttribute('aria-pressed', !!state.split)
   const f = $('#side')

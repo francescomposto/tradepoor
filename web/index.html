@@ -22,7 +22,7 @@
   --ease-in-soft: cubic-bezier(.4, 0, 1, 1); --ease-out-soft: cubic-bezier(.22, 1, .36, 1);  /* closing speeds up, opening lands softly */
   --shadow: 0 1px 2px rgb(0 0 0 / .3), 0 8px 24px rgb(0 0 0 / .35);
   --edge: 12px;
-  --foot: 52px;  /* strip under the chart for the bottom islands, so they never cover the last pane */
+  --foot: 32px;  /* strip under the chart for the bottom islands, so they never cover the last pane (52 until 13/12/2026: too much) */
   --wl: 0px;  /* room taken on the right by the open watchlist */
 }
 /* Perla fredda, chiaro: light grey, never pure white (set by theme() from the button or the system) */
@@ -142,8 +142,30 @@ div.prm label.prm { flex: 1; padding: 0; }
 .star[aria-pressed="true"] svg { fill: currentColor; }
 
 /* Bottom centre: look of the chosen drawing, and of the next ones */
-#look { left: calc((100vw - var(--r)) / 2); bottom: 60px; transform: translateX(-50%); gap: 4px; padding: 4px 8px; width: max-content; max-width: calc(100vw - var(--r) - 2 * var(--edge)); flex-wrap: wrap; justify-content: center; border-radius: 22px; }  /* above the sheets; two rows when it does not fit */
+#look { left: calc((100vw - var(--r)) / 2); bottom: calc(var(--foot) + 25px); transform: translateX(-50%); gap: 4px; padding: 4px 8px; width: max-content; max-width: calc(100vw - var(--r) - 2 * var(--edge)); flex-wrap: wrap; justify-content: center; border-radius: 22px; }  /* above the sheets; two rows when it does not fit */
 #look[hidden], #toEnd[hidden] { display: none; }
+/* Movable bars (draw.js, placeBar): a grip to drag them; turned, the dock lies and the look bar stands */
+.grip { flex: none; display: grid; place-items: center; width: 14px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: none;
+  color: var(--muted-foreground); cursor: grab; touch-action: none; }
+.grip:hover { background: var(--muted); color: var(--foreground); }
+.grip:active { cursor: grabbing; }
+#tools:not(.turned) .grip, #look.turned .grip { width: 28px; height: 14px; }
+#tools:not(.turned) .grip svg, #look.turned .grip svg { transform: rotate(90deg); }
+#tools.turned { flex-direction: row; }
+#tools.turned hr { width: 0; height: 20px; border-top: 0; border-left: 1px solid var(--border); margin: 0 4px; }
+#look.turned, body.narrow #look.turned { width: 164px; padding: 6px; }
+#look.turned .seg { flex-wrap: wrap; margin-left: 0; padding-left: 0; border-left: 0; }
+#look.turned .pts { flex-direction: column; width: 100%; margin-left: 0; }
+#look.turned .pts input { width: 100%; }
+#look.turned:has(> [data-unfold]), body.narrow #look.turned:has(> [data-unfold]) { width: auto; }  /* folded: grip and colour only */
+.island[data-tip-at="left"] [data-tip]::after { left: auto; right: calc(100% + 10px); }
+.island[data-tip-at="up"] [data-tip]::after { left: 50%; top: auto; bottom: calc(100% + 10px); transform: translateX(-50%); }
+.island[data-tip-at="down"] [data-tip]::after { left: 50%; top: calc(100% + 10px); transform: translateX(-50%); }
+/* Fold arrows of the top bar and the menu (panels.js, renderFolds) */
+.ib.fold { width: 24px; }
+.ib.fold[aria-expanded="false"] svg { transform: rotate(180deg); }
+#menu.min > .pop-wrap { display: none; }
+body.clean #barFold { display: none; }  /* the clean screen hides the timeframes already */
 #toEnd { right: calc(var(--r) + 76px); bottom: calc(var(--foot) + 40px); }  /* left of the price scale, above the time axis */
 #look .seg { margin-left: 4px; }
 #look .pts { display: flex; gap: 4px; margin-left: 4px; }
@@ -154,22 +176,22 @@ div.prm label.prm { flex: 1; padding: 0; }
 .sw[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--foreground); }
 
 /* Bottom centre: sheets, each a saved chart (symbol, timeframe, indicators) */
-#sheets { left: calc((100vw - var(--r)) / 2); bottom: 8px; transform: translateX(-50%); gap: 2px; max-width: calc(100vw - var(--r) - 388px); overflow-x: auto; scrollbar-width: none; }
+#sheets { left: calc((100vw - var(--r)) / 2); bottom: 2px; transform: translateX(-50%); gap: 2px; padding: 2px; max-width: calc(100vw - var(--r) - 388px); overflow-x: auto; scrollbar-width: none; }
 .sheet { position: relative; display: flex; align-items: center; flex: none; border-radius: 999px; transition: background var(--dur), opacity var(--dur); animation: sheet-in 160ms ease-out; }
 @keyframes sheet-in { from { opacity: 0; transform: scale(.92); } }
 .sheet:hover { background: var(--muted); }
 .sheet[aria-selected="true"] { background: var(--muted); }
 .sheet.drag { opacity: .35; }
 .sheet.over::before { content: ""; position: absolute; left: -2px; top: 6px; bottom: 6px; width: 2px; border-radius: 2px; background: var(--primary); }
-.sheet .open { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 4px 0 12px; border: 0; border-radius: 999px; background: none; color: var(--muted-foreground); cursor: pointer; font-size: 13px; white-space: nowrap; }
+.sheet .open { display: inline-flex; align-items: center; gap: 7px; height: 22px; padding: 0 4px 0 10px; border: 0; border-radius: 999px; background: none; color: var(--muted-foreground); cursor: pointer; font-size: 12px; white-space: nowrap; }
 .sheet[aria-selected="true"] .open { color: var(--foreground); font-weight: 500; }
 .sheet .tf { font: 500 11px var(--font-mono); color: var(--muted-foreground); }
-.sheet .x { width: 22px; height: 22px; margin-right: 3px; display: grid; place-items: center; border: 0; border-radius: 50%; background: none; color: var(--muted-foreground); cursor: pointer; opacity: 0; transition: opacity var(--dur), background var(--dur); }
+.sheet .x { width: 18px; height: 18px; margin-right: 2px; display: grid; place-items: center; border: 0; border-radius: 50%; background: none; color: var(--muted-foreground); cursor: pointer; opacity: 0; transition: opacity var(--dur), background var(--dur); }
 .sheet:hover .x, .sheet[aria-selected="true"] .x, .sheet .x:focus-visible { opacity: 1; }
 .sheet .x:hover { background: var(--border); color: var(--foreground); }
 .sheet:only-of-type .x { display: none; }
-.sheet .rename { width: 14ch; height: 24px; margin: 2px 4px 2px 6px; padding: 0 8px; border: 1px solid var(--primary); border-radius: 999px; background: var(--card); color: var(--foreground); font-size: 13px; outline: none; }
-#newSheet { width: 28px; height: 28px; }
+.sheet .rename { width: 14ch; height: 20px; margin: 1px 4px 1px 6px; padding: 0 8px; border: 1px solid var(--primary); border-radius: 999px; background: var(--card); color: var(--foreground); font-size: 13px; outline: none; }
+#newSheet { width: 22px; height: 22px; }
 body.clean #sheets { opacity: 0; visibility: hidden; }
 
 /* Top right: view options, kept clear of the price scale */
@@ -254,7 +276,7 @@ body.split { --sw: calc((100vw - var(--wl)) / 2); }
 body.side .panel, body.side #sheets, body.side #menu .pop-wrap:has(#wlBtn, #acBtn, #infoBtn), body.side :is(#themeBtn, #fullBtn, #splitBtn) { display: none; }
 
 /* Bottom left: is the data alive */
-#status { left: var(--edge); bottom: 8px; gap: 10px; height: 28px; padding: 0 12px; font-size: 12px; color: var(--muted-foreground); max-width: calc(100vw - var(--r) - 2 * var(--edge)); }
+#status { left: var(--edge); bottom: 4px; gap: 10px; height: 24px; padding: 0 10px; font-size: 11px; color: var(--muted-foreground); max-width: calc(100vw - var(--r) - 2 * var(--edge)); }
 .live { display: inline-flex; align-items: center; gap: 6px; color: var(--foreground); white-space: nowrap; }
 .live i { width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
 .live.off i { background: var(--destructive); }
@@ -362,10 +384,10 @@ body:not(.split) #wl, body:not(.split) #ac { left: var(--edge); width: auto; top
 }
 body.narrow #look { bottom: 108px; width: max-content; max-width: calc(100vw - var(--r) - 2 * var(--edge)); flex-wrap: wrap; justify-content: center; border-radius: 22px; }
 /* Bottom centre: replay controls, above the sheets; the look bar moves up over them */
-#replay { left: calc((100vw - var(--r)) / 2); bottom: 60px; transform: translateX(-50%); }
+#replay { left: calc((100vw - var(--r)) / 2); bottom: calc(var(--foot) + 25px); transform: translateX(-50%); }
 #replay[hidden] { display: none; }
 #rpTime { padding: 0 10px; font-size: 12px; white-space: nowrap; border-left: 1px solid var(--border); margin-left: 4px; }
-body.replay #look { bottom: 104px; }
+body.replay #look { bottom: calc(var(--foot) + 69px); }
 body.narrow #replay { bottom: 108px; }
 body.narrow.replay #look { bottom: 152px; }
 dialog .go { flex: none; height: 30px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--primary); color: var(--primary-foreground); font-weight: 600; cursor: pointer; }
@@ -387,6 +409,7 @@ dialog .go { flex: none; height: 30px; padding: 0 14px; border: 0; border-radius
     </button>
     <div class="pop" id="tfPop" aria-label="Tutti i timeframe"></div>
   </div>
+  <button class="ib fold" id="barFold" aria-expanded="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></button>
 </div>
 
 <nav class="island" id="tools" aria-label="Strumenti di disegno"></nav>
@@ -411,6 +434,7 @@ dialog .go { flex: none; height: 30px; padding: 0 14px; border: 0; border-radius
 </div>
 
 <div class="island" id="menu">
+  <button class="ib fold" id="menuFold" aria-expanded="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>
   <div class="pop-wrap">
     <button class="ib" id="indBtn" aria-haspopup="true" aria-expanded="false" aria-label="Indicatori" data-tip="Indicatori">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"><path d="M3 17l5-6 4 3 8-9"/><path d="M3 21h18"/></svg>

@@ -68,7 +68,8 @@ function renderLook () {
   const bar = $('#look'), show = !state.dockMin && (!!selected || tool !== 'cursor'), o = selected && chart.getOverlays({ id: selected })[0]
   bar.hidden = !show; if (!show) return
   const { color, size, dash, fill } = curLook(), area = FILL_TOOLS.includes(o ? o.name : tool)
-  bar.innerHTML = SWATCHES.map(([c, name]) => `<button class="sw" data-color="${c}" aria-pressed="${c === color}" aria-label="Colore ${name}" style="--c:${c}"><i></i></button>`).join('') +
+  if (state.lookMin) return void (bar.innerHTML = grip('look') + `<button class="sw" data-unfold style="--c:${color}" aria-label="Mostra colori e tratto" data-tip="Mostra colori e tratto"><i></i></button>`, placeBar('look'))
+  bar.innerHTML = grip('look') + SWATCHES.map(([c, name]) => `<button class="sw" data-color="${c}" aria-pressed="${c === color}" aria-label="Colore ${name}" style="--c:${c}"><i></i></button>`).join('') +
     `<input type="color" value="${color}" aria-label="Altro colore">` +
     '<div class="seg" role="group" aria-label="Spessore">' + [1, 2, 3].map(w => `<button data-size="${w}" aria-pressed="${w === size}" aria-label="Spessore ${w}">${lineIcon(w, 'none')}</button>`).join('') + '</div>' +
     '<div class="seg" role="group" aria-label="Tratto">' + Object.entries(DASH).map(([k, [name, gaps]]) => `<button data-dash="${k}" aria-pressed="${k === dash}" aria-label="${name}">${lineIcon(1.5, gaps)}</button>`).join('') + '</div>' +
@@ -76,7 +77,9 @@ function renderLook () {
       `<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="1.5" y="1.5" width="11" height="11" rx="2" fill="currentColor" fill-opacity="${parseInt(a, 16) / 255}" stroke="currentColor"/></svg></button>`).join('') + '</div>' : '') +
     (selected ? `<div class="seg"><button data-note aria-pressed="${NEEDS_TEXT.includes(o?.name) || !!o?.extendData?.note}" aria-label="Testo sul disegno" data-tip="Testo · T o doppio clic">${svg(TEXT)}</button><button data-lock aria-pressed="${!!chart.getOverlays({ id: selected })[0]?.lock}" aria-label="Blocca: non si sposta">${svg(LOCK)}</button>` +
       (ALERT_TOOLS.includes(o?.name) ? `<button data-alert aria-pressed="${!!o.extendData?.alert}" aria-label="Avviso: suona quando il prezzo tocca la linea" data-tip="Avviso di prezzo">${svg(BELL)}</button>` : '') + '</div>' + tfSeg() + priceFields(o) +
-      `<button class="ib" data-del aria-label="Elimina il disegno" data-tip="Elimina · Canc">${svg(TRASH)}</button>` : '')
+      `<button class="ib" data-del aria-label="Elimina il disegno" data-tip="Elimina · Canc">${svg(TRASH)}</button>` : '') +
+    `<button class="ib fold" data-fold aria-label="Riduci la barra" data-tip="Riduci la barra">${svg('<path d="M13 6l-5 5 5 5"/>')}</button>`
+  placeBar('look')
 }
 const TRASH = '<path d="M4 6h14M9 6V4h4v2M6 6l1 13h8l1-13"/>'
 // The exact price of each point, typed with any decimals (e.g. read from another chart). The rectangle shows its two
@@ -203,6 +206,8 @@ function setLook (change, again = true, keep = true) {  // keep: also a step of 
 $('#look').onclick = e => {
   const b = e.target.closest('button'); if (!b) return
   const d = b.dataset
+  if ('grip' in d) return
+  if ('fold' in d || 'unfold' in d) { state.lookMin = 'fold' in d; renderLook(); return save() }
   if ('lock' in d) return toggleLock()
   if ('note' in d) return editNote()
   if ('alert' in d) return toggleAlert()
@@ -221,8 +226,8 @@ $('#look').onkeydown = e => {
 const star = '<svg width="14" height="14" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"><path d="M11 3l2.5 5.3 5.5.7-4 3.9 1 5.6-5-2.8-5 2.8 1-5.6-4-3.9 5.5-.7z"/></svg>'
 function renderDock () {
   const ib = (attrs, tip, d, cls = '') => `<button class="ib ${cls}" ${attrs} data-tip="${tip}" aria-label="${tip}">${svg(d)}</button>`
-  if (state.dockMin) return void ($('#tools').innerHTML = ib('id="fold" aria-expanded="false"', 'Mostra gli strumenti di disegno', '<path d="M4 18l1-4L15 4l3 3L8 17z"/><path d="M13 6l3 3"/>', tool !== 'cursor' ? 'on' : ''))
-  $('#tools').innerHTML =
+  if (state.dockMin) return void ($('#tools').innerHTML = grip('tools') + ib('id="fold" aria-expanded="false"', 'Mostra gli strumenti di disegno', '<path d="M4 18l1-4L15 4l3 3L8 17z"/><path d="M13 6l3 3"/>', tool !== 'cursor' ? 'on' : ''), placeBar('tools'))
+  $('#tools').innerHTML = grip('tools') +
     ib(`data-t="cursor" aria-pressed="${tool === 'cursor'}"`, 'Puntatore · Esc', '<path d="M6 3l11 6.5-5 1.5-2.5 5z"/>') +
     state.favs.filter(t => TOOL[t]).map((t, i) => ib(`data-t="${t}" aria-pressed="${t === tool}"`, `${TOOL[t][1]} · ${favKey(i)}`, TOOL[t][2])).join('') +
     (state.favs.includes(TEXT_TOOL) ? '' : ib(`data-t="${TEXT_TOOL}" aria-pressed="${tool === TEXT_TOOL}"`, 'Testo · T', TOOL[TEXT_TOOL][2])) + '<hr>' +
@@ -239,7 +244,52 @@ function renderDock () {
     ib(`id="lockAll" aria-pressed="${allLocked()}" ${state.drawings[dk()]?.length ? '' : 'disabled'}`, allLocked() ? 'Sblocca tutti i disegni' : 'Blocca tutti i disegni: non si spostano', LOCK) +
     ib(`id="clear" aria-haspopup="true" ${state.drawings[dk()]?.length ? '' : 'disabled'}`, 'Cancella i disegni di questo simbolo: tutti o solo alcuni', TRASH) + '<hr>' +
     ib('id="fold" aria-expanded="true"', 'Riduci la barra', '<path d="M13 6l-5 5 5 5"/>')
+  placeBar('tools')
 }
+// Movable bars (Francesco 13/12/2026: the look bar covered the date under the pointer). The drawing dock and the look
+// bar go anywhere by their grip; a click on it turns them (standing / lying), a double click puts them back home.
+// state.bars = { tools: { x, y, turn }, look: { ... } }: x, y the top left corner in pixels, kept inside the window
+const grip = id => `<button class="grip" data-grip="${id}" aria-label="Sposta la barra · Invio: girala" data-tip="Trascina: sposta · Clic: gira · Doppio clic: al suo posto">` +
+  `<svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true" fill="currentColor">${[3, 7].map(x => [3, 8, 13].map(y => `<circle cx="${x}" cy="${y}" r="1.3"/>`).join('')).join('')}</svg></button>`
+function placeBar (id) {
+  const el = $('#' + id), p = state.bars?.[id] || {}
+  el.classList.toggle('turned', !!p.turn)
+  if (p.x == null) for (const k of ['left', 'top', 'bottom', 'transform', 'margin']) el.style[k] = ''
+  else {
+    const r = el.getBoundingClientRect()
+    Object.assign(el.style, { left: Math.max(0, Math.min(p.x, innerWidth - r.width)) + 'px', top: Math.max(0, Math.min(p.y, innerHeight - r.height)) + 'px',
+      bottom: 'auto', transform: 'none', margin: '0' })
+  }
+  // tooltips toward the middle of the window: beside a standing bar, above or below a lying one
+  const r = el.getBoundingClientRect(), standing = (id === 'tools') !== !!p.turn
+  el.dataset.tipAt = standing ? (r.left + r.width / 2 > innerWidth / 2 ? 'left' : 'right') : (r.top + r.height / 2 > innerHeight / 2 ? 'up' : 'down')
+}
+let dragged = false
+document.addEventListener('pointerdown', e => {
+  const g = e.target.closest('[data-grip]'); if (!g || e.button) return
+  const id = g.dataset.grip, r = $('#' + id).getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top
+  dragged = false; g.setPointerCapture(e.pointerId)
+  g.onpointermove = m => {
+    if (!dragged && Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) < 4) return  // a click, not a drag
+    if (!dragged) closePops()
+    dragged = true; state.bars = { ...state.bars, [id]: { ...state.bars?.[id], x: m.clientX - dx, y: m.clientY - dy } }; placeBar(id)
+  }
+  g.onpointerup = g.onpointercancel = () => { g.onpointermove = g.onpointerup = g.onpointercancel = null; if (dragged) save() }
+})
+document.addEventListener('click', e => {
+  const g = e.target.closest('[data-grip]'); if (!g) return
+  if (dragged) return void (dragged = false)
+  const id = g.dataset.grip, p = state.bars?.[id] || {}, at = g.getBoundingClientRect()
+  state.bars = { ...state.bars, [id]: e.detail === 2 ? {} : { ...p, turn: !p.turn } }  // the double click's first click turned it: home undoes that too
+  placeBar(id)
+  if (e.detail !== 2) {  // the grip stays under the pointer, or a double click's second click would miss it (the dock is centred)
+    const now = g.getBoundingClientRect(), r = $('#' + id).getBoundingClientRect()
+    const mid = (q, k) => q[k] + q[k === 'left' ? 'width' : 'height'] / 2  // centres: a turned grip is turned too
+    state.bars[id] = { ...state.bars[id], x: r.left + mid(at, 'left') - mid(now, 'left'), y: r.top + mid(at, 'top') - mid(now, 'top') }; placeBar(id)
+  }
+  save()
+})
+addEventListener('resize', () => { placeBar('tools'); if (!$('#look').hidden) placeBar('look') })
 // Folding: the box closes over its icons (or opens and they fade in), staying centred. Not a view transition: that
 // photographs the whole page, and the icons slid apart from the box
 function foldDock () {
@@ -268,9 +318,10 @@ function toggleFly () {
   closePops(); if (!open) return
   renderFly()
   const top = $('#bar').getBoundingClientRect().bottom + 8  // below the top bar: symbol and price stay in sight
-  fly.style.left = $('#tools').getBoundingClientRect().right + 12 + 'px'
   fly.style.top = top + 'px'; fly.style.maxHeight = innerHeight - top - 12 + 'px'
   fly.classList.add('open'); renderDock()
+  const d = $('#tools').getBoundingClientRect(), w = fly.offsetWidth  // beside the dock: on its right, or its left when it sits on the right
+  fly.style.left = (d.right + 12 + w <= innerWidth ? d.right + 12 : Math.max(12, d.left - 12 - w)) + 'px'
 }
 // Every drawing of this symbol locked or unlocked at once (each keeps it, as its own lock); one undo takes it back
 const allLocked = () => { const l = chart.getOverlays().filter(o => o.id !== drawing); return !!l.length && l.every(o => o.lock) }
@@ -282,7 +333,7 @@ function setMagnet (on) { state.magnet = on; magnetFlip = false; chart.overrideO
 const nextMagnet = () => setMagnet(state.magnet === 'strong' ? false : state.magnet ? 'strong' : true)  // off, near, strong
 function flipMagnet (on) { if (magnetFlip === on) return; magnetFlip = on; chart.overrideOverlay({ mode: mode() }); renderDock() }
 $('#tools').onclick = e => {
-  const b = e.target.closest('button'); if (!b) return
+  const b = e.target.closest('button'); if (!b || 'grip' in b.dataset) return
   if (b.id === 'clear') return dockMenu(b, e, 'clear')
   if (b.id === 'magnet') return nextMagnet()
   if (b.id === 'undo') return undo()
@@ -385,7 +436,9 @@ document.addEventListener('click', e => { other()?.closePops?.(); if (!e.compose
 // Clean screen and full screen
 function setClean (on) { document.body.classList.toggle('clean', on); $('#cleanBtn').setAttribute('aria-pressed', on); closePops(); setTimeout(() => chart.resize()) }
 $('#cleanBtn').onclick = () => setClean(!document.body.classList.contains('clean'))
-window.fullscreen = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()
+// in the app the window goes full screen (app.py): the page's own would leave the title bar and the taskbar
+window.fullscreen = () => window.pywebview?.api?.toggle_fullscreen ? pywebview.api.toggle_fullscreen()
+  : document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()
 $('#fullBtn').onclick = fullscreen
 
 // Photo of the chart with drawings: a strip on top says what and when. Saved as PNG and, where allowed, copied

@@ -548,8 +548,14 @@ class Handler(SimpleHTTPRequestHandler):
         return self._json(404, {"error": "not found"})
 
 
+class Server(ThreadingHTTPServer):
+    # Python's default queue is 5 waiting connections: the browser opens 6 at once for the page's scripts, and on a busy
+    # PC the extra one was refused, so the page started without a script (draw.js, 12/12/2026; 40 at once: 4 of 200 refused)
+    request_queue_size = 128
+
+
 def start_server():
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), partial(Handler, directory=str(WEB)))
+    server = Server(("127.0.0.1", PORT), partial(Handler, directory=str(WEB)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return f"http://127.0.0.1:{server.server_address[1]}/"
 
@@ -729,6 +735,9 @@ if __name__ == "__main__":
             DwmSetWindowAttribute(w.native.Handle.ToInt32(), 20, int(bool(dark)))  # 20: immersive dark mode
         if WINDOWS:  # the Mac draws its own title bar
             w.expose(title_bar)
+        # the page's own full screen (requestFullscreen) only fills the window: the title bar and the Windows taskbar
+        # stayed (Francesco 13/12/2026). This one covers the whole screen
+        w.expose(w.toggle_fullscreen)
         webview.start(icon=str(Path(__file__).parent / "web" / "icon.ico"))
         mt5_stop()  # the page has saved while closing (closing event above)
         os._exit(0)  # without waiting for server threads or an MT5 call still running
