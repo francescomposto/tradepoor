@@ -142,15 +142,14 @@ function alertHere () {
   say(`Avviso a ${klinecharts.utils.formatThousands(value.toFixed(digits), ',')}`)  // same format as the price scale
 }
 // Price of an alert line at the last candle. Trend lines go through their two points by candle count (as drawn:
-// gaps don't count, points past the last candle step one period per candle; on a log scale straight in log prices);
+// market closures don't count; on a log scale straight in log prices);
 // null where the line does not reach the last candle (a segment that ended, a ray going left)
 const REACH = { segment: [0, 1], rayLine: [0, Infinity], straightLine: [-Infinity, Infinity] }  // k: 0 first point, 1 second
 function lineAt (o) {
   const r = REACH[o.name]; if (!r) return o.points[0]?.value
   const d = chart.getDataList(), n = d.length; if (n < 2 || o.points.length < 2) return null
-  const step = d[n - 1].timestamp - d[n - 2].timestamp
-  const at = t => { const i = d.findIndex(b => b.timestamp >= t); return t > d[n - 1].timestamp ? n - 1 + (t - d[n - 1].timestamp) / step : i > 0 ? i : (t - d[0].timestamp) / step }
-  const [a, b] = o.points.map(p => at(p.timestamp)), k = (n - 1 - a) / (b - a)
+  let [a, b] = o.points.map(drawnBar); if (a === b) [a, b] = o.points.map(p => exactBar(p.timestamp))  // as drawn, see overlays.js
+  const k = (n - 1 - a) / (b - a)
   if (!isFinite(k) || k < r[0] || k > r[1]) return null
   const [u, w] = o.points.map(p => p.value)
   return state.axis === 'logarithm' && u > 0 && w > 0 ? u * (w / u) ** k : u + k * (w - u)
@@ -162,9 +161,8 @@ function nudge (key, shift) {
   if (!o || o.lock || d.length < 2 || (shift && /Left|Right/.test(key))) return false
   const pane = { paneId: 'candle_pane', absolute: true }, px = chart.convertFromPixel({ y: 100 }, pane).value - chart.convertFromPixel({ y: 101 }, pane).value
   const dv = { ArrowUp: n * px, ArrowDown: -n * px }[key] || 0, k = { ArrowRight: n, ArrowLeft: -n }[key] || 0
-  const step = d.at(-1).timestamp - d.at(-2).timestamp
-  const move = t => { const i = d.findIndex(b => b.timestamp === t); return i >= 0 && d[i + k] ? d[i + k].timestamp : t + k * step }  // by candles, so gaps are skipped
-  chart.overrideOverlay({ id: selected, points: o.points.map(p => ({ timestamp: move(p.timestamp), value: p.value + dv })) })
+  const move = t => k ? timeOf(barOf(t) + k) + t - timeOf(barOf(t)) : t  // by candles, so gaps are skipped; the part inside the candle stays
+  chart.overrideOverlay({ id: selected, points: o.points.map(p => ({ timestamp: move(p.timestamp), value: p.value + dv, ...(p.mid && { mid: midMap(p.mid, move) }) })) })
   renderLook(); persistSoon()
   return true
 }
@@ -234,8 +232,8 @@ function renderDock () {
     ib(`id="all" aria-haspopup="true" aria-expanded="${$('#fly').classList.contains('open')}"`, 'Tutti gli strumenti · D',
       '<rect x="3" y="3" width="6.5" height="6.5" rx="1.5"/><rect x="12.5" y="3" width="6.5" height="6.5" rx="1.5"/><rect x="3" y="12.5" width="6.5" height="6.5" rx="1.5"/><path d="M15.75 13v6M12.75 16h6"/>',
       tool !== 'cursor' && !state.favs.includes(tool) ? 'on' : '') + '<hr>' +
-    ib(`id="magnet" aria-pressed="${!!magnetNow()}"`, magnetNow() === 'strong' ? 'Calamita forte: aggancia sempre al prezzo più vicino della candela · M, Ctrl tenuto: spenta'
-      : magnetNow() ? 'Calamita: aggancia ai prezzi vicini della candela · M di nuovo: forte' : 'Calamita: spenta · M, Ctrl tenuto: forte',
+    ib(`id="magnet" aria-pressed="${!!magnetNow()}"`, magnetNow() === 'strong' ? 'Calamita forte: aggancia sempre al prezzo più vicino della candela e alla metà delle linee · M, Ctrl tenuto: spenta'
+      : magnetNow() ? 'Calamita: aggancia ai prezzi vicini della candela e alla metà delle linee · M di nuovo: forte' : 'Calamita: spenta · M, Ctrl tenuto: forte',
       '<path d="M5 3v8a6 6 0 0 0 12 0V3h-4v8a2 2 0 0 1-4 0V3z"/><path d="M5 6h4M13 6h4"/>' + (magnetNow() === 'strong' ? '<path d="M5 3h4v3H5zM13 3h4v3h-4z" fill="currentColor"/>' : '')) +
     ib(`id="undo" ${hist.undo.length ? '' : 'disabled'}`, 'Annulla · Ctrl Z', '<path d="M8 5L4 9l4 4"/><path d="M4 9h9a5 5 0 0 1 0 10H8"/>') +
     ib(`id="redo" ${hist.redo.length ? '' : 'disabled'}`, 'Ripeti · Ctrl Y', '<path d="M14 5l4 4-4 4"/><path d="M18 9H9a5 5 0 0 0 0 10h5"/>') +
@@ -485,7 +483,8 @@ $('#drawFile').onchange = async e => {
   const good = Array.isArray(list) ? list.filter(ok) : []
   if (!good.length) return say('File non valido: nessun disegno da importare')
   showDrawings()
-  for (const { name, points, extendData, styles, lock, tf } of good) addSaved({ name, points: points.map(p => ({ timestamp: p.timestamp, value: p.value })), extendData, styles, lock, tf: typeof tf === 'string' ? tf : undefined })
+  byCalendar(good)
+  for (const { name, points, extendData, styles, lock, tf, cal } of good) addSaved({ cal, name, points: points.map(p => ({ timestamp: p.timestamp, value: p.value, ...(isMid(p.mid) && { mid: p.mid }) })), extendData, styles, lock, tf: typeof tf === 'string' ? tf : undefined })
   persistSoon()
   say(`Importati ${good.length} disegni` + (good.length < list.length ? ` (${list.length - good.length} scartati)` : '') + ' · Ctrl Z per toglierli')
 }
@@ -619,7 +618,7 @@ async function copyTv (url) {
     const made = drawings.map(d => [d.type, fromTv(d, MS[state.last.tf], off, decimals)]), ok = made.filter(m => m[1]).map(m => m[1])
     const miss = Object.entries(made.filter(m => m[1] === null).reduce((n, [t]) => ({ ...n, [t]: (n[t] || 0) + 1 }), {})).map(([t, n]) => `${n} ${t}`)
     if (!ok.length) return say(`Nessun disegno da copiare in questo link${miss.length ? ' (saltati: ' + miss.join(', ') + ')' : ''}.`, 'tv')
-    lookTv(look); showDrawings(); setTool('cursor'); ok.forEach(addSaved); persistSoon()
+    lookTv(look); showDrawings(); setTool('cursor'); ok.forEach(d => addSaved({ ...d, cal: !!cal })); persistSoon()
     say(`Copiati ${ok.length} disegni di ${symbol || 'TradingView'} su ${state.last.symbol}, con tema e colori delle candele di TradingView` + (miss.length ? ` · saltati: ${miss.join(', ')}` : '') +
       ` · ${snapped} punti agganciati alle candele, gli altri hanno i prezzi di TradingView${snapErr} · Ctrl Z annulla`, 'tv', ['OK', () => {}])
   } catch (e) { say('TradingView: ' + e.message, 'tv', ['OK', () => {}]) }

@@ -550,6 +550,55 @@ setInterval(() => {
 // Now on the data source's clock (MT5: the broker's; offset never seen: UTC, as brokerOffset). Replay: its end
 const srcNow = () => replay ? replay.end : Date.now() + (state.last.source === 'mt5' ? state.mt5Offset ?? 0 : 0)
 // Has the bar ended? With the market closed (weekend) the newest bar is finished, not forming
+// --- Where a time sits on the chart ---------------------------------------------------
+// Outside the loaded candles the library counts by the clock, weekends included: a drawing moved when the timeframe
+// changed (calendar.js). Only MT5: the other sources never close. The calendar comes just after the chart, from candles
+// the source has anyway; one per symbol, shared by the two charts
+const cals = SIDE ? parent.cals : (window.cals = {})
+let cal = null, calKey = null
+async function loadCal () {
+  const { source, symbol } = state.last, my = loadGen
+  if (calKey === key() && cal) return  // only the timeframe changed
+  cal = null; calKey = key()
+  if (source !== 'mt5' || !symbol) return
+  try {
+    const c = await (cals[symbol] ??= Promise.all(['1h', '4h', '1d'].map(k => fetchBars(source, symbol, k, null, 1000)))
+      .then(l => l[0].length > 100 ? marketCalendar(...l) : null))
+    if (!c) delete cals[symbol]  // MT5 is still downloading this symbol: again at the next load
+    if (my !== loadGen || !c) return
+    cal = c
+    if (shownKey === dk() && cur) restoreDrawings()
+  } catch (e) { delete cals[symbol] }  // no calendar: drawings by the clock, as the library does. The chart's own request says what is wrong
+}
+const store = chart._chartStore  // ponytail: private part of the library (v10.1.1), see its four functions below
+// fn(calendar, candle length, time and number of the nearest loaded candle) outside the loaded candles, else the library's
+function outside (d, past, next, fn, lib) {
+  const p = chart.getPeriod(), ms = p && UNIT[p.type] * p.span
+  if (!cal || !d.length || ms > 864e5 || (!past && !next)) return lib()
+  const e = past ? 0 : d.length - 1
+  return fn(ms, e - Math.floor(cal.pos(d[e].timestamp, ms) + 1e-6))
+}
+for (const [name, whole] of [['timestampToDataIndex', true], ['timestampToFloatIndex', false]]) {
+  const lib = store[name].bind(store)
+  store[name] = t => { const d = chart.getDataList(); return outside(d, t < d[0]?.timestamp, t > d.at(-1)?.timestamp,
+    (ms, shift) => shift + (whole ? Math.floor(cal.pos(t, ms) + 1e-6) : cal.pos(t, ms)), () => lib(t)) }
+}
+for (const name of ['dataIndexToTimestamp', 'floatIndexToTimestamp']) {
+  const lib = store[name].bind(store)
+  store[name] = i => { const d = chart.getDataList(); return outside(d, i < 0, i > d.length - 1, (ms, shift) => cal.at(i - shift, ms), () => lib(i)) }
+}
+// The exact place of a time, with the part of the candle already gone as decimals
+const exactBar = t => { const d = chart.getDataList(), i = barOf(t), b = d[i], p = chart.getPeriod(); return b ? i + Math.min((t - b.timestamp) / (UNIT[p.type] * p.span), 1) : store.timestampToFloatIndex(t) }
+OV.exactX = t => store.dataIndexToCoordinate(exactBar(t))  // for overlays.js
+const barOf = t => store.timestampToDataIndex(t), timeOf = i => store.dataIndexToTimestamp(i)
+// A point in the middle of a line keeps the times of the line's two ends (p.mid: [a, b]; an end can be a middle itself), so
+// on every timeframe it is drawn halfway between them, also between two candles. A copy: moving the line later leaves it there
+const midMap = (m, f) => Array.isArray(m) ? m.map(x => midMap(x, f)) : f(m)
+const midBar = m => Array.isArray(m) ? (midBar(m[0]) + midBar(m[1])) / 2 : barOf(m)
+const drawnBar = p => p.mid ? midBar(p.mid) : barOf(p.timestamp)
+const isMid = (m, inner) => inner && Number.isFinite(m) || Array.isArray(m) && m.length === 2 && m.every(x => isMid(x, true))
+OV.midX = m => store.dataIndexToCoordinate(midBar(m))
+
 const doneBy = (b, k) => !!b && b.timestamp + MS[k] <= srcNow()
 // The chart's newest bar (structure.js). A declaration: an indicator may compute an empty list before this line runs
 function lastDone (list) { return list.length > 0 && doneBy(list.at(-1), state.last.tf) }
@@ -588,20 +637,23 @@ const tfOf = {}
 const onTf = t => { if (!t) return true; const [m, k] = t.split(':'), cur = state.last.tf; return m === 'eq' ? k === cur : MS[cur] <= MS[k] }
 // Drawings copied from TradingView, by overlay id (saved as tv: true; the ones copied before 09/12/2026 count as the user's)
 const tvOf = {}
+// Drawings whose future points follow the market calendar, by overlay id (saved as cal: 1; the others still go by the clock)
+const calOf = {}
 const GROUP_OF = Object.fromEntries(GROUPS.flatMap(([g, l]) => l.map(t => [t[0], g])))
 // Which drawings a choice of the clear and hide menus covers: 'all', 'mine', 'tv' or 'g:<group of tools>'
 const inSet = (k, tv, name) => k === 'all' || (k === 'tv' ? tv : k === 'mine' ? !tv : 'g:' + GROUP_OF[name] === k)
 const shown = (tv, name, tf) => !state.hideDrawings && !(state.hideSet || []).some(k => inSet(k, tv, name)) && onTf(tf)
 // copies, not the library's live objects: an edit changes them in place and would also change the saved version
-const asSaved = o => ({ name: o.name, points: o.points.map(p => ({ timestamp: p.timestamp, value: p.value })), extendData: structuredClone(o.extendData),
+const asSaved = o => ({ name: o.name, points: o.points.map(p => ({ timestamp: p.timestamp, value: p.value, ...(p.mid && { mid: p.mid }) })), extendData: structuredClone(o.extendData),
   ...(o.styles?.line && { styles: structuredClone(o.styles) }), ...(o.lock && { lock: true }), ...(tfOf[o.id] && { tf: tfOf[o.id] }), ...(tvOf[o.id] && { tv: true }),
-  ...(under(o) && { under: zOf(o) }) })
+  ...(under(o) && { under: zOf(o) }), ...(calOf[o.id] && { cal: 1 }) })  // cal last, as byCalendar adds it: versions are compared as text
 // Creates a saved drawing on the chart, hidden on the timeframes it is not for; `under`: below the candles, its layer
 // (true: saved before layers were kept)
-function addSaved ({ tf, tv, under: low, ...d }) {
+function addSaved ({ tf, tv, cal: byCal, under: low, ...d }) {
   const id = chart.createOverlay({ ...d, ...(low && { zLevel: low === true ? -1 : low }), mode: mode(), visible: shown(!!tv, d.name, tf), ...handlers })
   if (tf) tfOf[id] = tf
   if (tv) tvOf[id] = true
+  if (byCal) calOf[id] = true
 }
 // One save after the current events: removing 300 drawings (restore, clear) fires 300 onRemoved, one save each was N²
 // Twins: the same drawing, maybe on another layer. Of two the higher stays (the list goes from the bottom up): it is the one seen
@@ -639,7 +691,7 @@ function pasteDrawing () {
   if (!clip) return
   const shift = clip.from === dk() ? MS[state.last.tf] * 5 : 0
   const { tf, ...rest } = clip.d  // a copy hidden on this timeframe could not be seen: it goes on all of them
-  const d = { ...rest, ...(onTf(tf) && tf && { tf }), points: clip.d.points.map(p => ({ ...p, timestamp: p.timestamp + shift })) }
+  const d = { ...rest, ...(onTf(tf) && tf && { tf }), points: clip.d.points.map(p => ({ ...p, timestamp: p.timestamp + shift, ...(p.mid && { mid: midMap(p.mid, t => t + shift) }) })) }
   unhideFor(!!d.tv, d.name)
   addSaved(d)
   persistSoon()
@@ -667,10 +719,59 @@ function toggleLock () {
 let magnetFlip = false
 const magnetNow = () => magnetFlip ? (state.magnet ? false : 'strong') : state.magnet
 const mode = () => ({ strong: 'strong_magnet', true: 'weak_magnet' })[magnetNow()] || 'normal'
-let pressedFrom = null, shiftHeld = false  // prices at the start of a drag; Shift as the mouse last saw it
+let pressedFrom = null, shiftHeld = false  // prices, times and candles at the start of a drag; Shift as the mouse last saw it
 let mouseAt = [0, 0]  // where the right-click menu of a drawing opens
 addEventListener('mousemove', e => { shiftHeld = e.shiftKey; mouseAt = [e.clientX, e.clientY] }, true)
+// A point put on the high, low or close of a candle takes the time of the small candle that made that price: seen on a
+// smaller timeframe the line still touches it, instead of starting at the beginning of the 4 hours. On this timeframe
+// nothing changes (same candle). Not for horizontal lines, zones and freehand: there the time does not matter
+const SLOPED = ['segment', 'rayLine', 'straightLine', 'arrow', 'infoLine', 'parallelStraightLine', 'priceChannelLine', 'pitchfork', 'fibonacciSegment', 'fibonacciExtension', 'abcd', 'xabcd', 'polyline', 'triangle']
+async function exactTimes (id) {
+  const o = chart.getOverlays({ id })[0], { source, symbol, tf } = state.last, ms = MS[tf], into = dk()
+  if (!o || !SLOPED.includes(o.name) || ms <= 6e4 || ms > 864e5 || ha()) return  // Heikin Ashi prices are not real ones
+  const fine = ms > 6e7 ? '5m' : '1m', d = chart.getDataList()  // at most 1000 candles, one request
+  if (!SRC[source].tfs.includes(fine)) return
+  const found = await Promise.all(o.points.map(async p => {
+    const b = !p.mid && d[barOf(p.timestamp)]
+    const k = b && ['high', 'low', 'close'].find(k => b[k] === p.value); if (!k || p.value === b.open) return null
+    const small = (await fetchBars(source, symbol, fine, b.timestamp + ms, ms / MS[fine]).catch(() => [])).filter(s => s.timestamp >= b.timestamp && s.timestamp < b.timestamp + ms)
+    const hit = small[k === 'close' ? 'findLast' : 'find'](s => s[k] === p.value)
+    return hit && { was: p.timestamp, value: p.value, t: hit.timestamp }
+  }))
+  const now = chart.getOverlays({ id })[0]; if (!now || dk() !== into || !found.some(Boolean)) return
+  persistDrawings()  // the drawing as made is the step Ctrl Z goes back to; its exact times are not a step of their own
+  const steps = hist.undo.length
+  chart.overrideOverlay({ id, points: now.points.map((p, i) => ({ ...p, timestamp: found[i] && p.timestamp === found[i].was && p.value === found[i].value ? found[i].t : p.timestamp })) })
+  persistDrawings(); hist.undo.length = Math.min(hist.undo.length, steps)
+}
+// With the magnet on, a point near the middle of a drawn line goes exactly there (Francesco, 17/12/2026). Not zones: copied
+// charts have hundreds. ponytail: halfway in price; on a log scale that is a little off the line as drawn
+const MID_TOOLS = ['segment', 'rayLine', 'straightLine', 'arrow', 'infoLine', 'parallelStraightLine', 'priceChannelLine', 'horizontalSegment', 'verticalSegment', 'measure']
+let midSnap = null  // the middle the pointer is on: { timestamp, value, mid }
+OV.mids = o => !!drawing && o.id !== drawing && !!magnetNow() && MID_TOOLS.includes(o.name)  // these show their middle while drawing
+function midNear (o, e, axis) {
+  let best = null, far = 8
+  for (const l of chart.getOverlays()) {
+    const [a, b] = l.points; if (l.id === o.id || !l.visible || !b || !MID_TOOLS.includes(l.name)) continue
+    const mid = [a.mid || a.timestamp, b.mid || b.timestamp], value = (a.value + b.value) / 2, dist = Math.hypot(OV.midX(mid) - e.x, axis.convertToPixel(value) - e.y)
+    if (dist < far) { far = dist; best = { value, mid } }
+  }
+  if (!best) return null
+  const at = midBar(best.mid), i = Math.floor(at), p = chart.getPeriod()
+  return { ...best, timestamp: timeOf(i) + Math.round((at - i) * UNIT[p.type] * p.span) }
+}
+{
+  const v = chart.getDrawPaneById?.('candle_pane')?.getMainWidget?.()?._overlayView, lib = v?._coordinateToPoint  // private, as above: without it no middles
+  if (lib) v._coordinateToPoint = function (o, e) {
+    const p = lib.call(this, o, e), held = store.getPressedOverlayInfo(); midSnap = null
+    // one point being placed or dragged, not a drawing moved whole nor freehand
+    if (magnetNow() && !o.isContinuousDrawingMode() && (o.isDrawing() || (held.overlay === o && held.figureType === 'point'))) midSnap = midNear(o, e, this.getWidget().getPane().getYAxisComponentById())
+    return midSnap ? { ...p, timestamp: midSnap.timestamp, value: midSnap.value } : p
+  }
+}
+const onMid = p => midSnap && p.timestamp === midSnap.timestamp && p.value === midSnap.value
 const handlers = {
+  onDrawing: e => { const p = e.overlay.points.at(-1); if (p && onMid(p)) p.mid = midSnap.mid },
   // the tool stays on for the next drawing until Esc or the pointer; a text opens its field on the chart (it saves at the end)
   // The new drawing stays chosen, as the library shows it (its handles): the look bar changes it. With every drawing locked it
   // locks too, so "all locked" stays on without clicking it again
@@ -678,18 +779,35 @@ const handlers = {
   onDrawEnd: e => {
     const lockIt = allLocked()  // the others, before this one counts
     drawing = null
-    const o = e?.overlay; if (o?.name === 'rect') chart.overrideOverlay({ id: o.id, points: o.points })  // adds the side handles (overlays.js)
+    const o = e?.overlay; if (o && cal) calOf[o.id] = true
+    if (o?.name === 'rect') chart.overrideOverlay({ id: o.id, points: o.points })  // adds the side handles (overlays.js)
     if (o && lockIt) chart.overrideOverlay({ id: o.id, lock: true })
     const text = NEEDS_TEXT.includes(o?.name)
-    if (!text) persistSoon()
+    if (!text) { persistSoon(); if (o) exactTimes(o.id) }
     setTimeout(() => { setTool(tool); if (o) { selected = o.id; renderLook(); renderDock() } if (text) editNote(o.id) })
   },
   // the library deletes a drawing on right click: here it chooses it and opens its menu (Elimina, Blocca); Canc deletes too
   onRightClick: e => { if (e.overlay.id === drawing) return; e.preventDefault(); selected = e.overlay.id; renderLook(); drawingMenu() },
   // Shift while dragging a drawing or one of its points: the prices stay, only the time moves
-  onPressedMoveStart: e => { pressedFrom = e.overlay.points.map(p => p.value) },
-  onPressedMoving: e => { if (shiftHeld && pressedFrom) e.overlay.points.forEach((p, i) => { if (pressedFrom[i] != null) p.value = pressedFrom[i] }) },
-  onPressedMoveEnd: () => { pressedFrom = null; renderLook(); persistSoon() },
+  // The library puts every dragged point on the start of a candle of this timeframe: a line drawn on 5m and moved on 4h
+  // lost its times for good. A point still on its candle keeps its time, a drawing moved whole keeps the part inside the candle
+  onPressedMoveStart: e => { pressedFrom = e.overlay.points.map(p => ({ value: p.value, t: p.timestamp, mid: p.mid, bar: p.timestamp && barOf(p.timestamp) })) },
+  onPressedMoving: e => {
+    const pts = e.overlay.points
+    if (!pressedFrom) return
+    const free = e.overlay.isContinuousDrawingMode()  // freehand: the library already keeps the part inside the candle
+    const moved = pts.map((p, i) => !free && p.timestamp && pressedFrom[i]?.t && barOf(p.timestamp) !== pressedFrom[i].bar), whole = pts.length > 1 && moved.every(Boolean)
+    pts.forEach((p, i) => {
+      const f = pressedFrom[i]; if (!f) return
+      if (shiftHeld && f.value != null) p.value = f.value
+      if (free || !f.t) return
+      if (whole) { if (f.mid) { const n = barOf(p.timestamp) - f.bar; p.mid = midMap(f.mid, t => timeOf(barOf(t) + n) + t - timeOf(barOf(t))) } }
+      else if (onMid(p)) { p.mid = midSnap.mid; return }
+      else if (f.mid && store.getPressedOverlayInfo().figureType === 'point') { if (moved[i] || p.value !== f.value) delete p.mid; else p.mid = f.mid }
+      if (!moved[i]) p.timestamp = f.t; else if (whole) p.timestamp = timeOf(barOf(p.timestamp)) + f.t - timeOf(f.bar)
+    })
+  },
+  onPressedMoveEnd: e => { pressedFrom = null; renderLook(); persistSoon(); if (e?.overlay) exactTimes(e.overlay.id) },
   onRemoved: e => { if (e?.overlay?.id === selected) { selected = null; renderLook() } persistSoon() },
   onSelected: e => { selected = e.overlay.id; renderLook() },
   // the library selects only when the clicked drawing changes: after a tool or Esc it still thinks this one is chosen
@@ -704,6 +822,16 @@ let hovered = null
 $('#chart').addEventListener('mousedown', e => {
   if (!e.button && hovered && chart.getOverlays({ id: hovered })[0]?.lock) say('Disegno bloccato: tasto destro per sceglierlo, poi il lucchetto per sbloccarlo')
 }, true)
+// Drawings saved before the calendar (17/12/2026): their future points move to where they are seen now, once
+function byCalendar (list) {
+  const old = cal ? list.filter(d => !d.cal) : []
+  for (const d of old) {
+    const rect = d.name === 'rect', was = rect ? d.points.slice(0, 2) : d.points, p = toCalendar(cal, was)
+    if (p.some((q, i) => q !== was[i])) { if (rect) rectSides(p, 0); d.points = p }
+    d.cal = 1
+  }
+  return old.length
+}
 function restoreDrawings () {
   // a change not saved yet (a copy from TradingView made as the chart reloads) would be wiped below and lost
   if (persistQueued) { clearTimeout(persistQueued); persistQueued = 0; persistDrawings() }
@@ -714,6 +842,7 @@ function restoreDrawings () {
   const list = state.drawings[dk()] || [], seen = new Set()
   const uniq = list.toReversed().filter(d => { const k = twinKey(d); return !seen.has(k) && seen.add(k) }).reverse()
   if (uniq.length < list.length) { state.drawings[dk()] = uniq; save() }  // exact copies saved before 01/12/2026: see persistDrawings
+  if (byCalendar(uniq)) save()
   for (const d of uniq) if (TOOL[d.name]) addSaved(d)
 }
 

@@ -13,6 +13,7 @@
  */
 const OV = {}  // theme colours, filled by theme() in index.html
 const ALERT_TOOLS = ['horizontalStraightLine', 'horizontalRayLine', 'horizontalSegment', 'priceLine', 'segment', 'rayLine', 'straightLine']  // lines that can carry a price alert
+const TREND = ['segment', 'rayLine', 'straightLine', 'arrow', 'parallelStraightLine', 'priceChannelLine']  // lines that slope
 const FILL_TOOLS = ['rect', 'rectRight', 'circle', 'ellipse', 'triangle', 'parallelogram', 'gannBox', 'regressionChannel', 'flatChannel', 'xabcd']  // their area takes the fill chosen in the look bar
 const NEEDS_TEXT =['simpleAnnotation', 'simpleTag', 'textBox', 'freeText', 'callout', 'textLine']  // tools that are text: typed right after the click, no note on top
 // Decimals to show: the symbol's, or more (up to 6) when a typed price has them; a dragged price keeps the symbol's
@@ -454,8 +455,13 @@ for (const name of klinecharts.getSupportedOverlays().filter(n => !NEEDS_TEXT.in
     // a horizontal ray whose two points share one candle (drawn or copied on 1m, seen on 4h) went left, away from the
     // price: its times say the side
     const sameBar = name === 'horizontalRayLine' && c[1] && c[0].x === c[1].x && p1?.timestamp > p0.timestamp
+    a.overlay.points.forEach((p, i) => { if (p.mid && c[i] && OV.midX) c[i].x = OV.midX(p.mid) })  // placed in the middle of a line (core.js)
+    // a trend line drawn on 5m whose points share one candle of 4h stood up straight: there it goes by the exact times
+    if (TREND.includes(name) && c[1] && c[0].x === c[1].x && p0.timestamp !== p1.timestamp && OV.exactX) c.forEach((q, i) => { q.x = OV.exactX(a.overlay.points[i].timestamp) ?? q.x })
     const figs = [base.createPointFigures?.(sameBar ? { ...a, coordinates: [c[0], { ...c[1], x: c[0].x + 1 }] } : a) ?? []].flat()
     if (!c.length) return figs
+    if (c[1] && OV.mids?.(a.overlay)) figs.push({ type: 'circle', ignoreEvent: true, attrs: { x: (c[0].x + c[1].x) / 2, y: (c[0].y + c[1].y) / 2, r: 4 },
+      styles: { style: 'stroke', borderColor: a.overlay.styles?.line?.color || OV.accent, borderSize: 1.5 } })
     if (e?.axis)  // at the right edge like the other labels (OV.pad: room for the price scale while it shows)
       figs.push({ type: 'text', ignoreEvent: true, attrs: { x: a.bounding.width - (OV.pad || 0) - 2, y: c[0].y, align: 'right', baseline: 'middle',
         text: price(a.chart, a.overlay.points[0].value) }, styles: { ...boxed(a.overlay.styles?.line?.color || OV.accent), borderRadius: 2, paddingLeft: 4, paddingRight: 4, paddingTop: 2, paddingBottom: 2 } })

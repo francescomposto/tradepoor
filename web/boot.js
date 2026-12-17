@@ -96,6 +96,7 @@ async function load () {
   chart.setTimezone(src === 'mt5' ? 'UTC' : Intl.DateTimeFormat().resolvedOptions().timeZone)
   chart.setSymbol({ ticker: symbol, pricePrecision: digits, volumePrecision: 2 })
   chart.setPeriod({ type: TFS[tf][0], span: TFS[tf][1] })
+  loadCal()
   if (!SIDE) other()?.follow?.()
 }
 
